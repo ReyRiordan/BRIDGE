@@ -21,7 +21,22 @@ import numpy as np
 import requests
 from numpy.typing import NDArray
 
+from ..retry import retry_sync
+
 logger = logging.getLogger(__name__)
+
+# Inworld: (connect, read) seconds. The read timeout is per socket read, so it
+# bounds a stalled stream, not a long reply.
+INWORLD_TIMEOUT = (5, 20)
+_INWORLD_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _is_retryable_inworld_error(exc: BaseException) -> bool:
+    """429 / transient 5xx, or the request never got a response."""
+    if isinstance(exc, requests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        return status in _INWORLD_RETRYABLE_STATUSES
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout))
 
 
 class BaseTTS(ABC):
@@ -76,6 +91,12 @@ class InworldTTS(BaseTTS):
 
         Raises:
             requests.HTTPError: If API request fails
+
+        Only the request phase (POST + status check) is retried, on 429, 5xx or
+        a connection error / timeout. Inworld sends no ``Retry-After`` and treats
+        traffic over the plan's concurrency as best-effort, hence the jittered
+        backoff. Nothing is retried once audio has been yielded: a replay would
+        duplicate speech.
         """
         payload = {
             "text": text,
@@ -93,8 +114,24 @@ class InworldTTS(BaseTTS):
             "Content-Type": "application/json",
         }
 
-        response = requests.post(self.url, json=payload, headers=headers, stream=True)
-        response.raise_for_status()
+        def request() -> requests.Response:
+            response = requests.post(
+                self.url,
+                json=payload,
+                headers=headers,
+                stream=True,
+                timeout=INWORLD_TIMEOUT,
+            )
+            try:
+                response.raise_for_status()
+            except requests.HTTPError:
+                response.close()
+                raise
+            return response
+
+        response = retry_sync(
+            request, retryable=_is_retryable_inworld_error, label="inworld-tts"
+        )
 
         sample_rate = payload["audio_config"]["sample_rate_hertz"]
 
