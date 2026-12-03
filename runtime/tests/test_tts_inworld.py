@@ -1,8 +1,8 @@
 """
 InworldTTS request-phase retry: a 429 then 200 yields audio, the (connect,
-read) timeout reaches ``requests.post``, a 4xx is not retried, and nothing is
-retried once a chunk has been yielded. ``requests.post`` and the retry sleep
-are faked.
+read) timeout reaches the POST, a 4xx is not retried, nothing is retried once
+a chunk has been yielded, the POST reuses one keep-alive session per thread,
+and each call logs its ``[tts]`` phases. The POST and the retry sleep are faked.
 """
 
 import base64
@@ -48,7 +48,7 @@ class FakeResponse:
 
 @pytest.fixture
 def post(monkeypatch):
-    """Scripted requests.post: each call pops the next outcome."""
+    """Scripted POST: each call pops the next outcome."""
     script = []
     calls = []
 
@@ -59,7 +59,7 @@ def post(monkeypatch):
             raise outcome
         return outcome
 
-    monkeypatch.setattr(tts_module.requests, "post", fake_post)
+    monkeypatch.setattr(tts_module, "_inworld_post", fake_post)
     monkeypatch.setattr(retry_module.time, "sleep", lambda _s: None)
     fake_post.script = script
     fake_post.calls = calls
@@ -129,3 +129,44 @@ def test_no_retry_once_a_chunk_has_been_yielded(post):
         next(stream)
 
     assert len(post.calls) == 1
+
+
+def test_each_call_logs_its_phases(post, caplog):
+    post.script.append(FakeResponse(200, [audio_line(), audio_line()]))
+
+    with caplog.at_level("INFO", logger="voice_kit.providers.tts"):
+        list(tts().stream_tts_sync("hello"))
+
+    [line] = [r.getMessage() for r in caplog.records if "[tts]" in r.getMessage()]
+    assert line.startswith("[tts] provider=inworld chars=5 headers=")
+    assert "first_audio=" in line and "first_audio=na" not in line
+    assert " total=" in line
+
+
+def test_the_post_reuses_one_session_per_thread(monkeypatch):
+    import threading
+
+    made = []
+
+    class FakeSession:
+        def __init__(self):
+            made.append(self)
+
+        def post(self, url, **kwargs):
+            return (self, threading.get_ident())
+
+    monkeypatch.setattr(tts_module.requests, "Session", FakeSession)
+    monkeypatch.setattr(tts_module, "_inworld_local", threading.local())
+
+    first = tts_module._inworld_post("u")
+    second = tts_module._inworld_post("u")
+    other = []
+    worker = threading.Thread(
+        target=lambda: other.append(tts_module._inworld_post("u"))
+    )
+    worker.start()
+    worker.join()
+
+    assert first[0] is second[0]
+    assert other[0][0] is not first[0]
+    assert len(made) == 2

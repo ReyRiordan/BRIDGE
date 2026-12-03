@@ -13,6 +13,8 @@ the sync generator in a worker thread so the event loop never blocks):
 import base64
 import json
 import logging
+import threading
+import time
 from abc import ABC, abstractmethod
 from typing import Iterator, Tuple
 
@@ -29,6 +31,23 @@ logger = logging.getLogger(__name__)
 # bounds a stalled stream, not a long reply.
 INWORLD_TIMEOUT = (5, 20)
 _INWORLD_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+_inworld_local = threading.local()
+
+
+def _inworld_post(url: str, **kwargs) -> requests.Response:
+    """POST on this thread's keep-alive ``requests.Session``.
+
+    A container serves one student session, and each reply is synthesized in a
+    worker thread, so a per-thread session lets every reply after the first
+    reuse the open HTTPS connection instead of paying DNS + TCP + TLS again.
+    Per thread because ``requests.Session`` is not guaranteed thread-safe.
+    """
+    session = getattr(_inworld_local, "session", None)
+    if session is None:
+        session = _inworld_local.session = requests.Session()
+    return session.post(url, **kwargs)
 
 
 def _is_retryable_inworld_error(exc: BaseException) -> bool:
@@ -93,10 +112,14 @@ class InworldTTS(BaseTTS):
             requests.HTTPError: If API request fails
 
         Only the request phase (POST + status check) is retried, on 429, 5xx or
-        a connection error / timeout. Inworld sends no ``Retry-After`` and treats
-        traffic over the plan's concurrency as best-effort, hence the jittered
-        backoff. Nothing is retried once audio has been yielded: a replay would
-        duplicate speech.
+        a connection error / timeout. Inworld answers 429 to generations over
+        the plan's concurrency limit and sends no ``Retry-After``, hence the
+        jittered backoff. Nothing is retried once audio has been yielded: a
+        replay would duplicate speech.
+
+        Logs one ``[tts]`` INFO line per call with its phases, measured from
+        the first attempt: ``headers`` (connect + request + response headers,
+        retries included), ``first_audio`` and ``total``.
         """
         payload = {
             "text": text,
@@ -115,7 +138,7 @@ class InworldTTS(BaseTTS):
         }
 
         def request() -> requests.Response:
-            response = requests.post(
+            response = _inworld_post(
                 self.url,
                 json=payload,
                 headers=headers,
@@ -129,12 +152,32 @@ class InworldTTS(BaseTTS):
                 raise
             return response
 
+        started = time.perf_counter()
         response = retry_sync(
             request, retryable=_is_retryable_inworld_error, label="inworld-tts"
         )
+        headers_s = time.perf_counter() - started
+        first_audio_s = None
 
         sample_rate = payload["audio_config"]["sample_rate_hertz"]
 
+        try:
+            for sample_rate_out, waveform in self._decode(response, sample_rate):
+                if first_audio_s is None:
+                    first_audio_s = time.perf_counter() - started
+                yield (sample_rate_out, waveform)
+        finally:
+            logger.info(
+                "[tts] provider=inworld chars=%d headers=%.2fs first_audio=%s total=%.2fs",
+                len(text),
+                headers_s,
+                "na" if first_audio_s is None else f"{first_audio_s:.2f}s",
+                time.perf_counter() - started,
+            )
+
+    @staticmethod
+    def _decode(response, sample_rate: int) -> Iterator[Tuple[int, NDArray]]:
+        """The PCM chunks of one streamed Inworld response."""
         for line in response.iter_lines():
             if not line:
                 continue

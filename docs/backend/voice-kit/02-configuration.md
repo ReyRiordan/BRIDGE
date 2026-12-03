@@ -58,7 +58,7 @@ Every rate-limited call on a turn's critical path goes through `voice_kit/retry.
 | Call | Retried on | Never retried |
 |---|---|---|
 | Bedrock / OpenRouter `chat()` | HTTP 429, 500, 502, 503, 504; `aiohttp` connection errors. Bedrock re-signs each attempt | Other 4xx. The referee's `REFEREE_TIMEOUT_SECONDS` still bounds the whole call |
-| Inworld `stream_tts_sync` | The request phase only (POST + status): 429, 5xx, connection error or timeout. Timeout `(5, 20)` s (connect, read) | Anything after the first audio chunk is yielded, since a replay would duplicate speech |
+| Inworld `stream_tts_sync` | The request phase only (POST + status): 429 (Inworld's answer to generations over the plan's concurrency limit), 5xx, connection error or timeout. Timeout `(5, 20)` s (connect, read). The POST reuses one keep-alive `requests.Session` per worker thread, and every call logs an INFO `[tts] provider=inworld chars=<n> headers=<s> first_audio=<s> total=<s>` line | Anything after the first audio chunk is yielded, since a replay would duplicate speech |
 | Transcribe `transcribe_stream` | `start_stream_transcription` raising `LimitExceededException`, `ServiceUnavailableException` (or `ThrottlingException` if the SDK has it), before any audio is sent | Errors once the stream is open |
 | `AgentCoreInvoker` (control plane) | `ClientError` code `ThrottlingException` or `ServiceQuotaExceededException`. A throttled invoke was not processed, so `signal` and `end` are safe to repeat | Every other `ClientError` / `BotoCoreError` |
 
