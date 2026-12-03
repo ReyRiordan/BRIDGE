@@ -35,6 +35,7 @@ import {
   API_IMAGE_EXCLUDE,
   API_LAMBDA,
   API_SECRET_NAMES,
+  KVS_CHANNEL_COUNT,
   SECRET_NAMES,
   SESSION_SUMMARY_ATTRIBUTES,
   SESSIONS_INDEX,
@@ -149,7 +150,7 @@ const apiFnUrl = apiFn.addFunctionUrl({ authType: FunctionUrlAuthType.NONE });
 // ---------------------------------------------------------------------------
 addVoiceRuntime({
   stack,
-  // Per-backend, like channelName below: AgentCore runtime names are unique per
+  // Per-backend, like channelPrefix below: AgentCore runtime names are unique per
   // ACCOUNT, so the kit's 'VoiceRuntime' default makes the second backend fail
   // with AlreadyExists while sandbox and branch stacks coexist.
   runtimeName: voiceRuntimeName(backendId),
@@ -161,8 +162,10 @@ addVoiceRuntime({
   // image and restart the runtime.
   dockerExclude: VOICE_IMAGE_EXCLUDE,
   // Derived per backend: the sandbox and branch stacks coexist briefly, and
-  // both sides look the channel up by NAME, which must be unique per account.
-  channelName: `${stack.stackName}-signaling`,
+  // both sides look a channel up by NAME, which must be unique per account.
+  // The pool spreads TURN allocations past KVS's fixed 50-per-channel cap.
+  channelPrefix: `${stack.stackName}-signaling`,
+  channelCount: KVS_CHANNEL_COUNT,
   invokers: [apiFn],
   environment: { ...VOICE_CONFIG, SESSIONS_TABLE: sessionsTable.tableName },
   // UpdateItem only, on the table itself: the runtime fills records in by id

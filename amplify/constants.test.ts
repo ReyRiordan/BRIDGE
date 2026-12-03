@@ -5,6 +5,8 @@ import {
   API_IMAGE_EXCLUDE,
   API_LAMBDA,
   API_SECRET_NAMES,
+  KVS_CHANNEL_COUNT,
+  kvsChannelName,
   RUNTIME_NAME_MAX_LENGTH,
   SECRET_NAMES,
   SESSION_SUMMARY_ATTRIBUTES,
@@ -329,5 +331,29 @@ describe('session records', () => {
     // backend.ts injects the per-backend table name; a constant here would
     // point sandbox and main at the same table.
     expect(Object.keys(VOICE_CONFIG)).not.toContain('SESSIONS_TABLE')
+  })
+})
+
+describe('KVS channel pool', () => {
+  test('is 128 channels', () => {
+    // 300 sessions at random over 128 channels puts ~7 on the busiest, i.e.
+    // <= 28 of KVS's fixed 50 TURN allocations per channel.
+    expect(KVS_CHANNEL_COUNT).toBe(128)
+  })
+
+  test('names channel i as <prefix>-<i>, the format voice_kit.kvs.pick_channel builds', () => {
+    expect(kvsChannelName('stack-signaling', 0)).toBe('stack-signaling-0')
+    expect(kvsChannelName('stack-signaling', 127)).toBe('stack-signaling-127')
+  })
+
+  test('backend.ts wires the pool and nothing still names a single channel', () => {
+    for (const file of ['./backend.ts', './constants.ts', './voice-runtime.ts']) {
+      const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+      expect(source).not.toContain('KVS_CHANNEL_NAME')
+      expect(source).not.toMatch(/\bchannelName:/)
+    }
+    const backend = readFileSync(new URL('./backend.ts', import.meta.url), 'utf8')
+    expect(backend).toContain('channelPrefix: `${stack.stackName}-signaling`')
+    expect(backend).toContain('channelCount: KVS_CHANNEL_COUNT')
   })
 })
