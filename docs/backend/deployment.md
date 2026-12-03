@@ -144,7 +144,7 @@ BRIDGE is sized for **~300 simultaneous sessions**: one class.
 
 **Load model (worst case).** The whole class presses Start within 1–2 minutes and plays the 5-minute case at the same time. Each session makes roughly one student turn every ~15 s, so steady state is about **20 turns/s**. A start-up spike of 300 starts in ~10 s (30 starts/s) is sized too. Spreading the peak or running cohorts in waves would allow lower limits, but would leave that burst unsized.
 
-**Account quotas** (us-east-1, account 893361712219). Raises were requested on estimates, ahead of measurement. The Bedrock figure gets refined once a 25-session load test measures real tokens per turn.
+**Account quotas** (us-east-1, account 893361712219). Raises were requested on estimates, ahead of measurement. The Bedrock figure gets refined once a 25-session load test measures real tokens per turn, from the runtime's `[usage]` log lines. Every LLM call carries an output-token cap (`LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS`), because Bedrock reserves the cap against TPM at request start (`voice-kit/05-gotchas.md` #41). Throttles on the turn path are retried (`voice-kit/02-configuration.md#retries`).
 
 | Quota | Service / code | Default | Requested | Why |
 |---|---|---|---|---|

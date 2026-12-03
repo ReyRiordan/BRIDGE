@@ -29,6 +29,7 @@ All kit config is env-driven through `runtime/voice_kit/config.py` (pydantic-set
 | `LLM_PROVIDER` | runtime | `openrouter` | `openrouter` \| `bedrock` |
 | `LLM_MODEL` | runtime | `anthropic/claude-haiku-4.5` | Provider-specific ID format (see below) |
 | `LLM_REASONING` | runtime | `none` | `none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max` |
+| `LLM_MAX_TOKENS` | runtime | — | Output-token cap for the patient call, reasoning tokens included. Sent as `max_completion_tokens` on bedrock and `max_tokens` on openrouter. Unset or `0` sends no cap. Deployed: `4096` — gotcha #41 |
 | `LLM_PROVIDERS` | runtime | — | OpenRouter routing priority, comma-separated. **Silently ignored on bedrock** |
 | `OPENROUTER_API_KEY` | runtime | — | Required when `openrouter` |
 | `OPENROUTER_BASE_URL` | runtime | `https://openrouter.ai/api/v1` | |
@@ -47,6 +48,21 @@ That surface also **ignores `response_format`**: `BedrockChat.chat()` warns and 
 Nothing in the repo validates a model ID, and a wrong one fails per request rather than at deploy time. **Do not confirm it with `aws bedrock list-foundation-models`** — that lists the InvokeModel catalog, whose IDs carry a version suffix the bedrock-mantle surface rejects. `openai.gpt-oss-120b-1:0` is what the catalog shows and it 404s with `The model ... does not exist`; the bare `openai.gpt-oss-120b` is what works. Verify with a real one-shot `/chat/completions` call against the deploy region instead.
 
 **Deployed** (`amplify/constants.ts`): `bedrock` / `us.openai.gpt-6-luna` on bedrock-runtime — `medium` for the patient, `low` for the referee. Keyless, off the AgentCore execution role. GPT-6 Luna is not served on mantle's chat-completions route (nor its Responses API), only on bedrock-runtime's.
+
+**Token caps and usage.** The cap field is `max_completion_tokens` on Bedrock (the chat-completions field for reasoning models) and `max_tokens` on OpenRouter. It counts reasoning tokens, and a cap below the reasoning budget truncates the reply to empty, so start generous and retune to about 2× the measured p99 completion tokens. Every `chat()` logs one INFO line, `[usage] label=<patient|referee> model=<id> prompt=<n> completion=<n> reasoning=<n|na>`, from the response's `usage` object (`na` where the provider omits a field). Query it with CloudWatch Logs Insights on the runtime log group: `filter @message like /\[usage\]/`.
+
+### Retries
+
+Every rate-limited call on a turn's critical path goes through `voice_kit/retry.py`: 3 attempts in total with full-jitter exponential backoff (sleep `uniform(0, min(2 s, 0.25 s · 2ⁿ))`), each retry logged as a WARNING `[retry] <label> attempt n/3: <error>`. Only throttling and transient failures are retried; a 4xx (bad request, auth, unknown model) never is. After the last attempt the error surfaces exactly as it would without retries: the referee fails open, the other paths raise.
+
+| Call | Retried on | Never retried |
+|---|---|---|
+| Bedrock / OpenRouter `chat()` | HTTP 429, 500, 502, 503, 504; `aiohttp` connection errors. Bedrock re-signs each attempt | Other 4xx. The referee's `REFEREE_TIMEOUT_SECONDS` still bounds the whole call |
+| Inworld `stream_tts_sync` | The request phase only (POST + status): 429, 5xx, connection error or timeout. Timeout `(5, 20)` s (connect, read) | Anything after the first audio chunk is yielded, since a replay would duplicate speech |
+| Transcribe `transcribe_stream` | `start_stream_transcription` raising `LimitExceededException`, `ServiceUnavailableException` (or `ThrottlingException` if the SDK has it), before any audio is sent | Errors once the stream is open |
+| `AgentCoreInvoker` (control plane) | `ClientError` code `ThrottlingException` or `ServiceQuotaExceededException`. A throttled invoke was not processed, so `signal` and `end` are safe to repeat | Every other `ClientError` / `BotoCoreError` |
+
+The KVS ICE fetch has its own throttle retry, which re-picks a pool channel per attempt (`03-infrastructure.md`).
 
 ## STT
 
@@ -103,6 +119,7 @@ Read by `runtime/bridge/config.py` — plain environment reads, all runtime-side
 | `REFEREE_PROVIDER` | `openrouter` | `openrouter` \| `bedrock`. OpenRouter is sent `require_parameters` so routing only picks backends that honour the strict `json_schema`; `BedrockChat` drops `response_format` entirely, leaving the prompt to hold the shape. Deployed: `bedrock` |
 | `REFEREE_MODEL` | `anthropic/claude-haiku-4.5` | Separate from `LLM_MODEL`. The referee and the patient are different calls, and today both are deployed on `us.openai.gpt-6-luna` |
 | `REFEREE_REASONING` | `none` | Same vocabulary as `LLM_REASONING`. Deployed: `low` |
+| `REFEREE_MAX_TOKENS` | `0` (none) | The referee's output-token cap, same semantics as `LLM_MAX_TOKENS`. Deployed: `2048` |
 | `REFEREE_TIMEOUT_SECONDS` | `7.0` | The referee is on every turn's serial critical path; past this it fails open (scores the turn as no-detection) |
 | `GAME_GRACE_SECONDS` | `45.0` | Window between `game_over` and the reaper cancelling the pipeline, so the client can render the debrief |
 
