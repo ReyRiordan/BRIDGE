@@ -154,6 +154,11 @@ class WebRTCServiceClass implements WebRTCService {
       this.peerConnection = new RTCPeerConnection({
         iceServers: rtcIceServers,
         iceTransportPolicy: relayOnly ? 'relay' : 'all',
+        // One transport for the audio and the data channel from the start.
+        // Under the default 'balanced' policy Chrome gathers once per m-line
+        // before the answer bundles them, which doubles the browser's TURN
+        // allocations (6, not 3) on a KVS channel capped at 50 (gotcha #40).
+        bundlePolicy: 'max-bundle',
       })
 
       if (sendAudio) {

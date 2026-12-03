@@ -108,6 +108,8 @@ record.
 
 `initializeConnection` / `startCall` take a trailing `relayOnly` argument that **defaults to `true`**: the browser pins `iceTransportPolicy: 'relay'`, because the runtime container has no browser-reachable host candidates and each peer needs its own TURN allocation (gotcha #9).
 
+The peer connection also sets `bundlePolicy: 'max-bundle'`, so the audio and the data channel share one transport from the first offer. Under the default `'balanced'`, Chrome gathers once per m-line before the answer bundles them, holding 6 TURN allocations instead of 3 on a KVS channel capped at 50 (`../backend/voice-kit/05-gotchas.md` #40). The runtime's answer bundles both m-lines, so nothing else changes.
+
 The single caller that passes `false` is local dev, where both peers are on loopback and there is no TURN at all. It is driven by `RELAY_ONLY` in `src/config.ts`, which is `false` only when `web/.env.local` sets `VITE_BRIDGE_LOCAL=1`:
 
 ```tsx
