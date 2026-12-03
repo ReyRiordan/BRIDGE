@@ -37,8 +37,11 @@ Watch for the AgentCore runtime reaching **READY** in the console.
 2. Run the probe. It drives one `start` → `signal` → `end` round trip against the deployed function URL and gates on **≥1 `typ relay` candidate and 0 non-relay** in the answer, ICE `connected`, and one v1 data-channel event. Non-zero exit on any failure, so it gates a deploy directly.
 
    ```sh
-   python scripts/cloud_voice_probe.py     # --api-base overrides amplify_outputs.json
+   python scripts/cloud_voice_probe.py         # --api-base overrides amplify_outputs.json
+   python scripts/cloud_voice_probe.py --turn  # + one typed turn through the referee and patient
    ```
+
+   `--turn [TEXT]` goes on to send one typed student turn (`student_text`) after connecting, and requires an `action_detected` / patient `transcript_update` round trip within 60 s. It is the only way to exercise the LLM half of a turn without a browser, and it leaves one `[usage] label=referee` and one `label=patient` line in the runtime log group, which the token-usage query reads (`02-configuration.md`). Run it after any deploy that touches the LLM, the referee or their config.
 
    The "at least one" half is not optional. The check this replaced was `grep 'a=candidate' | grep -v relay` comes back empty, which also passes on an answer carrying **zero** candidates — the exact shape of a runtime that gathered no relay candidate at all. That vacuous pass is how the Aug 2026 ICE outage went unnoticed for three days.
 
