@@ -29,7 +29,7 @@ All kit config is env-driven through `runtime/voice_kit/config.py` (pydantic-set
 | `LLM_PROVIDER` | runtime | `openrouter` | `openrouter` \| `bedrock` |
 | `LLM_MODEL` | runtime | `anthropic/claude-haiku-4.5` | Provider-specific ID format (see below) |
 | `LLM_REASONING` | runtime | `none` | `none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max` |
-| `LLM_MAX_TOKENS` | runtime | — | Output-token cap for the patient call, reasoning tokens included. Sent as `max_completion_tokens` on bedrock and `max_tokens` on openrouter. Unset or `0` sends no cap. Deployed: `330` (2× the measured p99) — gotcha #41 |
+| `LLM_MAX_TOKENS` | runtime | — | Output-token cap for the patient call, reasoning tokens included. Sent as `max_completion_tokens` on bedrock and `max_tokens` on openrouter. Unset or `0` sends no cap. Deployed: `1024` (~6× the largest measured completion) — gotcha #41 |
 | `LLM_PROVIDERS` | runtime | — | OpenRouter routing priority, comma-separated. **Silently ignored on bedrock** |
 | `OPENROUTER_API_KEY` | runtime | — | Required when `openrouter` |
 | `OPENROUTER_BASE_URL` | runtime | `https://openrouter.ai/api/v1` | |
@@ -49,7 +49,7 @@ Nothing in the repo validates a model ID, and a wrong one fails per request rath
 
 **Deployed** (`amplify/constants.ts`): `bedrock` / `us.openai.gpt-6-luna` on bedrock-runtime — `medium` for the patient, `low` for the referee. Keyless, off the AgentCore execution role. GPT-6 Luna is not served on mantle's chat-completions route (nor its Responses API), only on bedrock-runtime's.
 
-**Token caps and usage.** The cap field is `max_completion_tokens` on Bedrock (the chat-completions field for reasoning models; bedrock-runtime accepts and enforces it for `us.openai.gpt-6-luna`, ending a capped reply with `finish_reason: length`) and `max_tokens` on OpenRouter. It counts reasoning tokens, and a cap below the reasoning budget truncates the reply to empty, so start generous and retune to about 2× the measured p99 completion tokens. Every `chat()` logs one INFO line, `[usage] label=<patient|referee> model=<id> prompt=<n> completion=<n> reasoning=<n|na>`, from the response's `usage` object (`na` where the provider omits a field). Query it with CloudWatch Logs Insights on the runtime log group: `filter @message like /\[usage\]/`. `scripts/cloud_voice_probe.py --turn` produces one line of each label on demand.
+**Token caps and usage.** The cap field is `max_completion_tokens` on Bedrock (the chat-completions field for reasoning models; bedrock-runtime accepts and enforces it for `us.openai.gpt-6-luna`, ending a capped reply with `finish_reason: length`) and `max_tokens` on OpenRouter. It counts reasoning tokens, and a cap below the reasoning budget truncates the reply to empty, so size it well above the largest measured completion: the cost of headroom is only TPM reservation, and the cost of too little is an empty reply. Every `chat()` logs one INFO line, `[usage] label=<patient|referee> model=<id> prompt=<n> completion=<n> reasoning=<n|na>`, from the response's `usage` object (`na` where the provider omits a field). Query it with CloudWatch Logs Insights on the runtime log group: `filter @message like /\[usage\]/`. `scripts/cloud_voice_probe.py --turn` produces one line of each label on demand.
 
 ### Retries
 
@@ -119,7 +119,7 @@ Read by `runtime/bridge/config.py` — plain environment reads, all runtime-side
 | `REFEREE_PROVIDER` | `openrouter` | `openrouter` \| `bedrock`. OpenRouter is sent `require_parameters` so routing only picks backends that honour the strict `json_schema`; `BedrockChat` drops `response_format` entirely, leaving the prompt to hold the shape. Deployed: `bedrock` |
 | `REFEREE_MODEL` | `anthropic/claude-haiku-4.5` | Separate from `LLM_MODEL`. The referee and the patient are different calls, and today both are deployed on `us.openai.gpt-6-luna` |
 | `REFEREE_REASONING` | `none` | Same vocabulary as `LLM_REASONING`. Deployed: `low` |
-| `REFEREE_MAX_TOKENS` | `0` (none) | The referee's output-token cap, same semantics as `LLM_MAX_TOKENS`. Deployed: `350` (2× the measured p99) |
+| `REFEREE_MAX_TOKENS` | `0` (none) | The referee's output-token cap, same semantics as `LLM_MAX_TOKENS`. Deployed: `1024` (~5× the largest measured completion) |
 | `REFEREE_TIMEOUT_SECONDS` | `7.0` | The referee is on every turn's serial critical path; past this it fails open (scores the turn as no-detection) |
 | `GAME_GRACE_SECONDS` | `45.0` | Window between `game_over` and the reaper cancelling the pipeline, so the client can render the debrief |
 

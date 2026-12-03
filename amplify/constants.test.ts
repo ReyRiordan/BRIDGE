@@ -115,8 +115,8 @@ describe('VOICE_CONFIG', () => {
   test('every LLM call is sent an output-token cap', () => {
     // Bedrock reserves input + max output against TPM at request start; with
     // no cap each call reserves the model maximum (voice-kit gotcha #41).
-    expect(VOICE_CONFIG.LLM_MAX_TOKENS).toBe('330')
-    expect(VOICE_CONFIG.REFEREE_MAX_TOKENS).toBe('350')
+    expect(VOICE_CONFIG.LLM_MAX_TOKENS).toBe('1024')
+    expect(VOICE_CONFIG.REFEREE_MAX_TOKENS).toBe('1024')
     for (const key of ['LLM_MAX_TOKENS', 'REFEREE_MAX_TOKENS']) {
       expect(VOICE_CONFIG[key], `${key}`).toMatch(/^[1-9]\d*$/)
     }
