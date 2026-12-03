@@ -54,6 +54,9 @@ Two library rules combine into an outage. `aiortc.rtcicetransport.connection_kwa
 *Log fingerprint:* ICE gathering goes `gathering → complete` in a flat ~5.0 s (aioice's hardcoded gather timeout), on every session.
 *Fix:* `select_turn_uri` in `kvs.py` picks the URI under `TURN_TRANSPORT` (default `turns_tcp`) and `build_ice_servers` emits one `IceServer` per server with a single `urls` string. aioice's TURN-over-TLS relay candidate is a normal UDP relay candidate, so the browser and the relay-only filter are unaffected — and the browser still receives every URI from `/start`, since Chrome and Firefox happily try all of them. `runtime/tests/test_kvs.py` locks the selection against `connection_kwargs()` itself.
 
+**40. One KVS signaling channel caps the stack well below a class.**
+Every per-channel KVS limit is fixed (not adjustable in Service Quotas). Each session start runs `fetch_ice_servers` once per peer, for the browser's allocation in `/start` and the runtime's own (gotcha #9). That is two each of `DescribeSignalingChannel`, `GetSignalingChannelEndpoint` and `GetIceServerConfig`, against 5 TPS per channel apiece, so one channel admits ~2.5 session starts/s. Each live session also holds at least two TURN allocations, against 50 concurrent per channel, so one channel carries ~25 simultaneous sessions. Throttling surfaces as a failed `/start` or offer, not a slow one. The account quotas sized for 300 sessions are in [`../deployment.md`](../deployment.md#capacity).
+
 ## Event loop & pipeline
 
 **14. The event loop must `run_forever` in a daemon thread.**

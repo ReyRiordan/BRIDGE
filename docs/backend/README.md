@@ -21,7 +21,7 @@ Everything server-side in the BRIDGE rewrite: the control-plane Lambda, the voic
 |---|---|
 | `local-dev.md` | `BRIDGE_LOCAL=1`: the one-machine dev loop, what the flag changes, the Tier-1 smoke |
 | `prompts.md` | The referee + patient prompts, what the model is (and is not) shown, the manual evals |
-| `deployment.md` | Environment topology, secrets, the deploy runbook, cost |
+| `deployment.md` | Environment topology, secrets, the deploy runbook, capacity (load model, quotas, TTS plan), cost |
 | `visual-pipeline.md` | The scene-art tooling (`scripts/visuals/`): shot lists, generation, extraction, the masters bucket + manifest, export, costs |
 | `voice-kit/00-architecture.md` | Topology, the pipeline chain, the two session ids, extension points |
 | `voice-kit/01-integration-guide.md` | How the halves wire together; the verification gates |

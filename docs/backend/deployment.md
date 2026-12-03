@@ -138,6 +138,49 @@ Order matters at steps 5 → 6 → 7.
 7. **End to end** — trigger the Hosting build, open the SPA, and `fetch` `<apiUrl>/health` from the browser console: that proves reachability *and* CORS. Hosting origins are deterministic (`https://<branch>.<appId>.amplifyapp.com`), so `ALLOWED_ORIGINS` can be set the moment the app id is known — no need to wait for the first build and redeploy afterwards. Custom domains and preview branches are extra origins and must be added explicitly.
 8. **Tear down the sandbox** — `npx ampx sandbox delete --profile compass-test`. The branch stack is the single remaining environment.
 
+## Capacity
+
+BRIDGE is sized for **~300 simultaneous sessions**: one class.
+
+**Load model (worst case).** The whole class presses Start within 1–2 minutes and plays the 5-minute case at the same time. Each session makes roughly one student turn every ~15 s, so steady state is about **20 turns/s**. A start-up spike of 300 starts in ~10 s (30 starts/s) is sized too. Spreading the peak or running cohorts in waves would allow lower limits, but would leave that burst unsized.
+
+**Account quotas** (us-east-1, account 893361712219). Raises were requested on estimates, ahead of measurement. The Bedrock figure gets refined once a 25-session load test measures real tokens per turn.
+
+| Quota | Service / code | Default | Requested | Why |
+|---|---|---|---|---|
+| Transcribe concurrent streams (HTTP/2 + WebSocket) | `transcribe` / `L-0599F82B` | 25 | 300 | One stream per student utterance (`STTProcessor`, `voice_kit/processors.py`): ~40 concurrent at 20 turns/s × ~2 s, doubled for the burst, plus headroom. The raise is free. |
+| Transcribe `StartStreamTranscription` TPS | `transcribe` / `L-2B06FDCC` | 25 | 50 | ~20/s steady state, more in the burst |
+| Bedrock GPT-6 Luna cross-region tokens/min (`us.` profile) | `bedrock` / `L-AB39D760` | 4M | 15M | Referee + patient run on every turn at ~6–10k tokens, so ~5–12M tokens/min before the max-tokens reservation |
+| AgentCore new session creation rate | `bedrock-agentcore` / `L-8EE2AEA2` | 25/s | 50/s | 30/s in the start-up spike |
+
+Already sufficient, so not raised: AgentCore active session workloads (5000, `L-3E5722B2`), Lambda concurrent executions (1000), and DynamoDB on-demand. The `by_created` GSI's constant partition takes ~60 writes/s at 300 sessions, against a 1000 WCU per-partition ceiling.
+
+Check the live values and the request status:
+
+```bash
+for q in "transcribe L-0599F82B" "transcribe L-2B06FDCC" "bedrock L-AB39D760" "bedrock-agentcore L-8EE2AEA2"; do
+  set -- $q   # word-splits in bash, not zsh: run the loop under bash
+  aws service-quotas get-service-quota --service-code $1 --quota-code $2 \
+    --region us-east-1 --profile compass-test --query "Quota.[QuotaName,Value]" --output text
+done
+aws service-quotas list-requested-service-quota-change-history --region us-east-1 --profile compass-test \
+  --query "RequestedQuotas[].[ServiceCode,QuotaCode,DesiredValue,Status]" --output table
+```
+
+**Fixed limits.** AWS will not raise the per-signaling-channel KVS limits: 50 concurrent TURN allocations (`L-AB63770C`) and 5 TPS on each of `DescribeSignalingChannel`, `GetSignalingChannelEndpoint` and `GetIceServerConfig`. With a single channel they cap the stack far below 300. The arithmetic is in gotcha #40 of [`voice-kit/05-gotchas.md`](voice-kit/05-gotchas.md).
+
+**TTS: Inworld TTS-2 Flash, on the Builder plan for the class month.** Inworld limits concurrent generations by plan, not characters:
+
+| Plan | Concurrent generations | Fee |
+|---|---|---|
+| On-Demand | 5 | — |
+| Creator | 10 | — |
+| **Builder** | **50** | $100/mo |
+| Developer | 150 | $300/mo |
+| Growth | 500 | $1.5k/mo |
+
+A reply holds a slot only while it is generated (~1 s with Flash), so the estimated need is 20–40 concurrent against Builder's 50. Builder's fee comes back as usage credit: Flash costs $9 per 1M characters there, and a class run is ~900k characters (~$8), so the $100 is the whole cost. An upgrade starts a new billing cycle immediately, so upgrade when the 100-session load test and the class both fit inside one month, then cancel (cancellation takes effect at the end of the period). If the 300-session test shows more than 50 concurrent generations, take Developer for that month only. The plan is a billing change on the owner's Inworld account, not something deployed from here.
+
 ## Cost
 
 No always-on network cost: the runtime uses AgentCore's managed PUBLIC network, so there is no VPC, NAT gateway, or Elastic IP (an earlier revision ran in-VPC and paid ~$32/month for the NAT — gotcha #4 in `voice-kit/05-gotchas.md`). Media relays through KVS managed TURN (billed per streaming minute). AgentCore containers scale per `runtimeSessionId` and are bounded by `maxLifetime: 1h`. The session table is on-demand: about 30–60 small writes per session, plus PITR storage.
