@@ -136,8 +136,12 @@ async def _handle_offer(payload: dict) -> dict:
     # (BRIDGE_LOCAL=1) skips the fetch: browser and runtime are both on
     # loopback, so host candidates connect with no TURN allocation at all.
     # Same entrypoint, one branch — never a forked local handler.
+    # to_thread: the fetch is sync boto3 and may back off on KVS throttling,
+    # neither of which may block the event loop (gotcha #21).
     ice_servers = (
-        [] if settings.bridge_local else build_ice_servers(fetch_ice_servers())
+        []
+        if settings.bridge_local
+        else build_ice_servers(await asyncio.to_thread(fetch_ice_servers))
     )
     handler = SmallWebRTCRequestHandler(ice_servers=ice_servers)
 

@@ -170,11 +170,18 @@ class VoiceKitSettings(BaseSettings):
     )
 
     # Kinesis Video Streams (voice runtime ICE/TURN)
-    # The Pipecat voice runtime on AgentCore lazily calls GetIceServerConfig against
-    # this signaling channel to obtain KVS-managed TURN credentials (relay-only).
-    kvs_channel_name: Optional[str] = Field(
+    # Both peers lazily call GetIceServerConfig against a pool channel, picked at
+    # random per call (kvs.pick_channel), to obtain KVS-managed TURN credentials
+    # (relay-only). KVS caps each channel at 50 TURN allocations and 5 TPS per
+    # API, so infra provisions a pool named <prefix>-0 .. <prefix>-<count-1>.
+    kvs_channel_prefix: Optional[str] = Field(
         default=None,
-        description="KVS signaling channel name for managed TURN (GetIceServerConfig)",
+        description="KVS signaling-channel pool prefix; channel i is <prefix>-<i>",
+    )
+    kvs_channel_count: int = Field(
+        default=1,
+        ge=1,
+        description="Number of channels in the KVS signaling-channel pool",
     )
     # aiortc honors exactly one TURN URI per peer connection, so build_ice_servers
     # picks it instead of inheriting KVS list order (which puts UDP first). UDP
@@ -184,7 +191,8 @@ class VoiceKitSettings(BaseSettings):
         default="turns_tcp",
         description="Which KVS TURN URI the runtime's aiortc connection uses: "
         "turns_tcp (TLS over TCP), turn_tcp, turn_udp, or auto (first available "
-        "in that order). Runtime-side only — the browser still gets every URI",
+        "in that order). Runtime-side only — the browser still gets every URI "
+        "of one server",
     )
 
     # AgentCore Voice Runtime (control-plane signaling proxy)

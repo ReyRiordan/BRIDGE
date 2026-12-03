@@ -1,5 +1,6 @@
 """
-TURN URI selection, the ICE-server build, and the relay-only SDP filter.
+The channel pool and its throttle retry, TURN URI selection, the ICE-server
+build, the browser's one-server narrowing, and the relay-only SDP filter.
 
 The load-bearing test here is ``test_the_built_servers_give_aiortc_tls_over_tcp``:
 it runs our output through aiortc's own ``connection_kwargs()`` rather than
@@ -7,10 +8,21 @@ re-asserting our reading of that function. If aiortc changes its
 first-acceptable-URI rule, that test fails instead of production.
 """
 
+import re
+import sys
+import types
+from collections import Counter
+from pathlib import Path
+
 import pytest
+from botocore.exceptions import ClientError
+from voice_kit import kvs
 from voice_kit.kvs import (
+    browser_ice_servers,
     build_ice_servers,
+    fetch_ice_servers,
     filter_relay_only_sdp,
+    pick_channel,
     select_turn_uri,
 )
 
@@ -35,6 +47,181 @@ def _kvs_server(host: str = HOST) -> dict:
         "username": "user-token",
         "credential": "s3cret",
     }
+
+
+# --- pick_channel ----------------------------------------------------------
+
+
+def test_pick_channel_stays_in_range_and_hits_every_channel():
+    seen = Counter(pick_channel("pool", 128) for _ in range(10_000))
+
+    assert set(seen) == {f"pool-{i}" for i in range(128)}
+
+
+def test_pick_channel_defaults_to_settings(monkeypatch):
+    monkeypatch.setattr(kvs.settings, "kvs_channel_prefix", "stack-signaling")
+    monkeypatch.setattr(kvs.settings, "kvs_channel_count", 1)
+
+    assert pick_channel() == "stack-signaling-0"
+
+
+def test_pick_channel_refuses_an_unset_prefix(monkeypatch):
+    monkeypatch.setattr(kvs.settings, "kvs_channel_prefix", None)
+
+    with pytest.raises(ValueError, match="kvs_channel_prefix"):
+        pick_channel()
+
+
+def test_pick_channel_names_match_the_infra_format():
+    # amplify/constants.ts provisions the pool; both sides must spell a name
+    # the same way or every lookup is ResourceNotFound.
+    constants = Path(__file__).resolve().parents[2] / "amplify" / "constants.ts"
+    body = re.search(
+        r"function kvsChannelName\(prefix: string, i: number\): string \{\s*"
+        r"return `(?P<tpl>[^`]+)`;",
+        constants.read_text(),
+    )
+    assert body, "kvsChannelName not found in amplify/constants.ts"
+    expected = body["tpl"].replace("${prefix}", "p").replace("${i}", "0")
+
+    assert pick_channel("p", 1) == expected
+
+
+# --- fetch_ice_servers: the throttle retry -----------------------------------
+
+
+def _throttle(op: str) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": "ClientLimitExceededException", "Message": "slow down"}},
+        op,
+    )
+
+
+class FakeKvs:
+    """Stands in for both boto3 clients; throttles the next N describes."""
+
+    def __init__(self, throttles: int = 0, error: Exception | None = None):
+        self.throttles = throttles
+        self.error = error
+        self.described: list[str] = []
+
+    def client(self, service, **kwargs):
+        return self
+
+    def describe_signaling_channel(self, ChannelName):
+        self.described.append(ChannelName)
+        if self.error:
+            raise self.error
+        if self.throttles:
+            self.throttles -= 1
+            raise _throttle("DescribeSignalingChannel")
+        return {"ChannelInfo": {"ChannelARN": f"arn:channel/{ChannelName}/1"}}
+
+    def get_signaling_channel_endpoint(self, **kwargs):
+        return {
+            "ResourceEndpointList": [
+                {"Protocol": "HTTPS", "ResourceEndpoint": "https://kvs.example"}
+            ]
+        }
+
+    def get_ice_server_config(self, ChannelARN):
+        return {
+            "IceServerList": [
+                {"Uris": KVS_URIS, "Username": "u", "Password": "p"},
+                {"Uris": KVS_URIS, "Username": "u2", "Password": "p2"},
+            ]
+        }
+
+
+@pytest.fixture
+def fake_kvs(monkeypatch):
+    """Install a FakeKvs as boto3, a 128-channel pool, and a recording sleep."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(kvs.settings, "kvs_channel_prefix", "pool")
+    monkeypatch.setattr(kvs.settings, "kvs_channel_count", 128)
+    monkeypatch.setattr(kvs.time, "sleep", sleeps.append)
+
+    def install(**kwargs) -> FakeKvs:
+        fake = FakeKvs(**kwargs)
+        module = types.ModuleType("boto3")
+        module.client = fake.client
+        monkeypatch.setitem(sys.modules, "boto3", module)
+        return fake
+
+    install.sleeps = sleeps
+    return install
+
+
+def test_fetch_maps_every_kvs_server(fake_kvs):
+    fake_kvs()
+
+    servers = fetch_ice_servers()
+
+    assert [s["username"] for s in servers] == ["u", "u2"]
+    assert servers[0] == {"urls": KVS_URIS, "username": "u", "credential": "p"}
+
+
+def test_a_throttle_is_retried_on_a_new_channel(fake_kvs, monkeypatch):
+    picks = iter(["pool-3", "pool-71"])
+    monkeypatch.setattr(kvs, "pick_channel", lambda: next(picks))
+    fake = fake_kvs(throttles=1)
+
+    assert len(fetch_ice_servers()) == 2
+    assert fake.described == ["pool-3", "pool-71"]
+    assert len(fake_kvs.sleeps) == 1
+    assert 0 <= fake_kvs.sleeps[0] <= kvs.KVS_THROTTLE_BACKOFF_BASE
+
+
+def test_the_throttle_retry_gives_up_after_three_attempts(fake_kvs):
+    fake = fake_kvs(throttles=99)
+
+    with pytest.raises(ClientError, match="ClientLimitExceeded"):
+        fetch_ice_servers()
+
+    assert len(fake.described) == kvs.KVS_THROTTLE_ATTEMPTS == 3
+    # Jittered and exponential: each sleep is under its own doubling ceiling.
+    assert len(fake_kvs.sleeps) == 2
+    for attempt, slept in enumerate(fake_kvs.sleeps, start=1):
+        ceiling = kvs.KVS_THROTTLE_BACKOFF_BASE * 2 ** (attempt - 1)
+        assert 0 <= slept <= min(kvs.KVS_THROTTLE_BACKOFF_CAP, ceiling)
+
+
+def test_any_other_error_is_not_retried(fake_kvs):
+    error = ClientError({"Error": {"Code": "AccessDeniedException"}}, "Describe")
+    fake = fake_kvs(error=error)
+
+    with pytest.raises(ClientError, match="AccessDenied"):
+        fetch_ice_servers()
+
+    assert len(fake.described) == 1
+    assert fake_kvs.sleeps == []
+
+
+def test_an_explicit_channel_is_retried_as_is(fake_kvs):
+    fake = fake_kvs(throttles=1)
+
+    fetch_ice_servers("pinned")
+
+    assert fake.described == ["pinned", "pinned"]
+
+
+def test_backoff_is_capped(monkeypatch):
+    monkeypatch.setattr(kvs.random, "uniform", lambda lo, hi: hi)
+
+    assert kvs._throttle_backoff(1) == pytest.approx(0.2)
+    assert kvs._throttle_backoff(2) == pytest.approx(0.4)
+    assert kvs._throttle_backoff(10) == kvs.KVS_THROTTLE_BACKOFF_CAP
+
+
+# --- browser_ice_servers ---------------------------------------------------
+
+
+def test_the_browser_gets_one_server_with_all_its_uris():
+    servers = [_kvs_server(), _kvs_server("second.example.com")]
+
+    assert browser_ice_servers(servers) == [_kvs_server()]
+    assert browser_ice_servers(servers)[0]["urls"] == _kvs_server()["urls"]
+    assert browser_ice_servers([]) == []
 
 
 # --- select_turn_uri -------------------------------------------------------

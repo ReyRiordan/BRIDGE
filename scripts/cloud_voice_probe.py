@@ -15,8 +15,10 @@ runtime's answer.
 
 What it proves, in order:
   0. `POST /sessions` issues a session id (and creates its record).
-  1. `/start` returns a valid `runtime_session_id` and a NON-EMPTY `ice_servers`
-     list. Every TURN URI is printed — the live record of what KVS hands out.
+  1. `/start` returns a valid `runtime_session_id` and exactly ONE `ice_servers`
+     entry (one server, all of its URIs, so a browser holds at most three of a
+     channel's 50 TURN allocations). Every TURN URI is printed — the live record
+     of what KVS hands out.
   2. Control: this machine gathers a `typ relay` candidate with those same
      credentials. If the laptop gets an allocation and the runtime does not, the
      URIs and creds are fine and the failure is specific to AgentCore's network.
@@ -136,8 +138,13 @@ async def probe(api_base: str) -> None:
         if not ice_servers:
             fail(
                 "/start returned an EMPTY ice_servers list — the KVS fetch failed. "
-                "Check the API role's KVS grants and KVS_CHANNEL_NAME, and the "
-                "control-plane log for the warning."
+                "Check the API role's KVS grants, KVS_CHANNEL_PREFIX / "
+                "KVS_CHANNEL_COUNT, and the control-plane log for the warning."
+            )
+        if len(ice_servers) != 1:
+            fail(
+                f"/start returned {len(ice_servers)} ICE servers, expected 1 — the "
+                "router must narrow the KVS fetch with browser_ice_servers()."
             )
         uri_count = 0
         for index, server in enumerate(ice_servers):

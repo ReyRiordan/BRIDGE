@@ -22,7 +22,7 @@ from typing import Awaitable, Callable, List, Optional, Sequence
 from fastapi import APIRouter, Request
 
 from ..config import settings
-from ..kvs import fetch_ice_servers
+from ..kvs import browser_ice_servers, fetch_ice_servers
 from ..types import TranscriptMessage
 from .invoker import Invoker, get_invoker
 from .schemas import (
@@ -131,6 +131,8 @@ def create_voice_router(
         # RTCPeerConnection with these (without them it gathers only private host
         # candidates and the runtime's relay CHANNEL_BIND is rejected → ICE stall).
         # Non-fatal: if KVS is unreachable we still return so the UI can surface it.
+        # Only the first server goes back (browser_ice_servers): Chrome makes one
+        # TURN allocation per URI, and a KVS channel holds only 50.
         # to_thread: fetch_ice_servers is sync boto3, which would block the
         # event loop under a local uvicorn.
         #
@@ -144,7 +146,9 @@ def create_voice_router(
             )
         else:
             try:
-                ice_servers = await asyncio.to_thread(fetch_ice_servers)
+                ice_servers = browser_ice_servers(
+                    await asyncio.to_thread(fetch_ice_servers)
+                )
             except Exception as e:  # noqa: BLE001 - degrade gracefully, log for diagnosis
                 logger.warning(
                     "Failed to fetch ICE servers for session %s: %s", session_id, e

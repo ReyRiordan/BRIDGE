@@ -139,6 +139,31 @@ def test_start_mints_a_33_plus_char_runtime_session_id(monkeypatch):
     assert body["ice_servers"] == []
 
 
+def test_start_hands_the_browser_one_ice_server_with_all_its_uris(monkeypatch):
+    # Chrome makes one TURN allocation per URI; a KVS channel holds only 50.
+    from voice_kit.control_plane import router as router_module
+
+    def server(host):
+        return {
+            "urls": [
+                f"turn:{host}:443?transport=udp",
+                f"turns:{host}:443?transport=udp",
+                f"turns:{host}:443?transport=tcp",
+            ],
+            "username": "u",
+            "credential": "c",
+        }
+
+    fetched = [server("a.example.com"), server("b.example.com")]
+    monkeypatch.setattr(router_module, "fetch_ice_servers", lambda: fetched)
+    resp = _client(FakeInvoker()).post("/voice/sess-1/start")
+
+    assert resp.status_code == 200
+    ice_servers = resp.json()["ice_servers"]
+    assert len(ice_servers) == 1
+    assert ice_servers[0]["urls"] == fetched[0]["urls"]
+
+
 def test_start_degrades_to_empty_ice_servers_when_kvs_is_unreachable(monkeypatch):
     from voice_kit.control_plane import router as router_module
 

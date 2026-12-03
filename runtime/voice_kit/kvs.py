@@ -21,6 +21,12 @@ AgentCore" blog):
   or container start: IAM creds are not yet available when the container boots,
   so an import-time call crashes the runtime. All boto3 clients are created
   inside functions for the same reason.
+- **A channel pool, picked at random per call.** KVS caps every signaling
+  channel at 50 concurrent TURN allocations and 5 TPS on each of the three calls
+  below, and AWS will not raise either. Infra provisions ``kvs_channel_count``
+  channels named ``<kvs_channel_prefix>-<i>``; :func:`fetch_ice_servers` picks
+  one uniformly at random (:func:`pick_channel`) and, when KVS throttles, retries
+  on a fresh one. The browser's channel and the runtime's are independent.
 - **Relay-only via SDP filter.** The TURN servers are passed to
   ``SmallWebRTCConnection`` and we scrub the answer SDP of host/srflx/prflx
   candidates so only ``typ relay`` lines survive (aiortc has no relay-only
@@ -32,6 +38,8 @@ cutoff; the call sites below are marked for deploy-time verification.
 """
 
 import logging
+import random
+import time
 from typing import List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
@@ -105,36 +113,122 @@ def select_turn_uri(
     return None
 
 
+# KVS throttling (ClientLimitExceededException, the per-channel 5 TPS limit) is
+# retried on a fresh random channel: up to this many attempts in all, with full
+# jitter over an exponential backoff of base * 2**n seconds, capped.
+KVS_THROTTLE_ATTEMPTS = 3
+KVS_THROTTLE_BACKOFF_BASE = 0.2
+KVS_THROTTLE_BACKOFF_CAP = 2.0
+_KVS_THROTTLE_CODE = "ClientLimitExceededException"
+
+
+def pick_channel(prefix: str | None = None, count: int | None = None) -> str:
+    """Pick one channel of the KVS signaling-channel pool, uniformly at random.
+
+    Channel ``i`` is named ``<prefix>-<i>`` — the same format as
+    ``kvsChannelName`` in ``amplify/constants.ts``, which provisions the pool.
+
+    Args:
+        prefix: Pool prefix; defaults to ``settings.kvs_channel_prefix``.
+        count: Pool size; defaults to ``settings.kvs_channel_count``.
+
+    Raises:
+        ValueError: If no prefix is configured, or the count is below 1.
+    """
+    prefix = prefix or settings.kvs_channel_prefix
+    if not prefix:
+        raise ValueError("kvs_channel_prefix is not configured")
+    count = settings.kvs_channel_count if count is None else count
+    if count < 1:
+        raise ValueError(f"kvs_channel_count must be >= 1, got {count}")
+    return f"{prefix}-{random.randrange(count)}"
+
+
+def _is_throttle(exc: Exception) -> bool:
+    """True for a botocore ``ClientError`` carrying KVS's throttle code."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    return response.get("Error", {}).get("Code") == _KVS_THROTTLE_CODE
+
+
+def _throttle_backoff(attempt: int) -> float:
+    """Seconds to sleep after failed attempt ``attempt`` (1-based), full jitter."""
+    ceiling = min(
+        KVS_THROTTLE_BACKOFF_CAP, KVS_THROTTLE_BACKOFF_BASE * 2 ** (attempt - 1)
+    )
+    return random.uniform(0, ceiling)
+
+
 def fetch_ice_servers(channel_name: str | None = None) -> List[dict]:
     """
-    Lazily fetch KVS-managed TURN credentials for one session.
+    Lazily fetch KVS-managed TURN credentials for one peer.
 
-    Discovers the signaling channel's HTTPS endpoint, then calls
+    Discovers a signaling channel's HTTPS endpoint, then calls
     ``GetIceServerConfig`` to obtain short-lived TURN URIs + credentials. Called
     once per peer connection — never at import (IAM creds unavailable at boot).
 
+    When KVS throttles any of the three calls, the fetch is retried (up to
+    :data:`KVS_THROTTLE_ATTEMPTS` attempts in all, jittered exponential
+    backoff), each time on a freshly picked pool channel. Any other error is
+    raised at once. Sync and sleeping: call it off the event loop.
+
     Args:
-        channel_name: KVS signaling channel name; defaults to
-            ``settings.kvs_channel_name``.
+        channel_name: A specific KVS signaling channel name. Defaults to a
+            random pool channel per attempt (:func:`pick_channel`); a given name
+            is retried as-is.
 
     Returns:
         A list of ICE server dicts (``{"urls", "username", "credential"}``)
         suitable for building an aiortc ``RTCConfiguration``.
 
     Raises:
-        ValueError: If no channel name is configured.
+        ValueError: If no channel name is given and no pool prefix is
+            configured.
     """
+    # Validate the config before touching boto3, so a misconfigured host fails
+    # with the actionable ValueError.
+    first = channel_name or pick_channel()
+
     # boto3 is imported lazily so this module can be imported (e.g. in tests)
     # without the voice dependencies installed, and so no client is built at
     # container start before IAM creds are ready.
     import boto3
 
-    channel_name = channel_name or settings.kvs_channel_name
-    if not channel_name:
-        raise ValueError("kvs_channel_name is not configured")
+    kvs = boto3.client("kinesisvideo", region_name=settings.aws_region)
 
+    name = first
+    for attempt in range(1, KVS_THROTTLE_ATTEMPTS + 1):
+        try:
+            ice_servers = _fetch_from_channel(boto3, kvs, name)
+        except Exception as exc:
+            if not _is_throttle(exc) or attempt == KVS_THROTTLE_ATTEMPTS:
+                raise
+            delay = _throttle_backoff(attempt)
+            retry_name = channel_name or pick_channel()
+            logger.warning(
+                "KVS throttled channel %s (attempt %d/%d); retrying on %s in %.2fs",
+                name,
+                attempt,
+                KVS_THROTTLE_ATTEMPTS,
+                retry_name,
+                delay,
+            )
+            time.sleep(delay)
+            name = retry_name
+            continue
+        logger.info(
+            "Fetched %d KVS ICE server(s) for channel %s",
+            len(ice_servers),
+            name,
+        )
+        return ice_servers
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _fetch_from_channel(boto3, kvs, channel_name: str) -> List[dict]:
+    """One un-retried fetch: describe → endpoint → ``GetIceServerConfig``."""
     region = settings.aws_region
-    kvs = boto3.client("kinesisvideo", region_name=region)
 
     # Resolve the channel ARN, then its HTTPS signaling endpoint.
     # NOTE: verify endpoint protocol/role names at deploy time.
@@ -161,22 +255,26 @@ def fetch_ice_servers(channel_name: str | None = None) -> List[dict]:
     )
     config = signaling.get_ice_server_config(ChannelARN=channel_arn)
 
-    ice_servers: List[dict] = []
-    for server in config.get("IceServerList", []):
-        ice_servers.append(
-            {
-                "urls": server["Uris"],
-                "username": server["Username"],
-                "credential": server["Password"],
-            }
-        )
+    return [
+        {
+            "urls": server["Uris"],
+            "username": server["Username"],
+            "credential": server["Password"],
+        }
+        for server in config.get("IceServerList", [])
+    ]
 
-    logger.info(
-        "Fetched %d KVS ICE server(s) for channel %s",
-        len(ice_servers),
-        channel_name,
-    )
-    return ice_servers
+
+def browser_ice_servers(ice_servers: List[dict]) -> List[dict]:
+    """Narrow a KVS fetch to what ``/start`` hands the browser: one server.
+
+    Chrome makes one relay allocation per TURN URI, and KVS returns several
+    servers with three URIs each, so passing them all costs the browser up to
+    six of a channel's 50 allocations. The first server alone, with all of its
+    URIs (UDP, TLS-UDP, TLS-TCP), keeps the transport fallback restrictive
+    networks need at no more than three.
+    """
+    return ice_servers[:1]
 
 
 def build_ice_servers(ice_servers: List[dict]):
@@ -196,8 +294,8 @@ def build_ice_servers(ice_servers: List[dict]):
     visible. A server with no usable URI is dropped with a warning.
 
     This narrowing is aiortc-only and must not leak to the browser —
-    :func:`fetch_ice_servers` still returns every URI, and ``/start`` still hands
-    the full list to the client, which tries all of them.
+    :func:`fetch_ice_servers` still returns every URI, and ``/start`` hands the
+    client one server (:func:`browser_ice_servers`) with all of its URIs.
 
     Args:
         ice_servers: ICE server dicts from :func:`fetch_ice_servers`.
