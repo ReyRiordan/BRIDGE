@@ -29,7 +29,7 @@ All kit config is env-driven through `runtime/voice_kit/config.py` (pydantic-set
 | `LLM_PROVIDER` | runtime | `openrouter` | `openrouter` \| `bedrock` |
 | `LLM_MODEL` | runtime | `anthropic/claude-haiku-4.5` | Provider-specific ID format (see below) |
 | `LLM_REASONING` | runtime | `none` | `none`\|`minimal`\|`low`\|`medium`\|`high`\|`xhigh`\|`max` |
-| `LLM_MAX_TOKENS` | runtime | — | Output-token cap for the patient call, reasoning tokens included. Sent as `max_completion_tokens` on bedrock and `max_tokens` on openrouter. Unset or `0` sends no cap. Deployed: `4096` — gotcha #41 |
+| `LLM_MAX_TOKENS` | runtime | — | Output-token cap for the patient call, reasoning tokens included. Sent as `max_completion_tokens` on bedrock and `max_tokens` on openrouter. Unset or `0` sends no cap. Deployed: `330` (2× the measured p99) — gotcha #41 |
 | `LLM_PROVIDERS` | runtime | — | OpenRouter routing priority, comma-separated. **Silently ignored on bedrock** |
 | `OPENROUTER_API_KEY` | runtime | — | Required when `openrouter` |
 | `OPENROUTER_BASE_URL` | runtime | `https://openrouter.ai/api/v1` | |
@@ -119,7 +119,7 @@ Read by `runtime/bridge/config.py` — plain environment reads, all runtime-side
 | `REFEREE_PROVIDER` | `openrouter` | `openrouter` \| `bedrock`. OpenRouter is sent `require_parameters` so routing only picks backends that honour the strict `json_schema`; `BedrockChat` drops `response_format` entirely, leaving the prompt to hold the shape. Deployed: `bedrock` |
 | `REFEREE_MODEL` | `anthropic/claude-haiku-4.5` | Separate from `LLM_MODEL`. The referee and the patient are different calls, and today both are deployed on `us.openai.gpt-6-luna` |
 | `REFEREE_REASONING` | `none` | Same vocabulary as `LLM_REASONING`. Deployed: `low` |
-| `REFEREE_MAX_TOKENS` | `0` (none) | The referee's output-token cap, same semantics as `LLM_MAX_TOKENS`. Deployed: `2048` |
+| `REFEREE_MAX_TOKENS` | `0` (none) | The referee's output-token cap, same semantics as `LLM_MAX_TOKENS`. Deployed: `350` (2× the measured p99) |
 | `REFEREE_TIMEOUT_SECONDS` | `7.0` | The referee is on every turn's serial critical path; past this it fails open (scores the turn as no-detection) |
 | `GAME_GRACE_SECONDS` | `45.0` | Window between `game_over` and the reaper cancelling the pipeline, so the client can render the debrief |
 
