@@ -112,6 +112,16 @@ describe('VOICE_CONFIG', () => {
     expect(VOICE_CONFIG.REFEREE_REASONING).not.toBe(VOICE_CONFIG.LLM_REASONING)
   })
 
+  test('every LLM call is sent an output-token cap', () => {
+    // Bedrock reserves input + max output against TPM at request start; with
+    // no cap each call reserves the model maximum (voice-kit gotcha #41).
+    expect(VOICE_CONFIG.LLM_MAX_TOKENS).toBe('4096')
+    expect(VOICE_CONFIG.REFEREE_MAX_TOKENS).toBe('2048')
+    for (const key of ['LLM_MAX_TOKENS', 'REFEREE_MAX_TOKENS']) {
+      expect(VOICE_CONFIG[key], `${key}`).toMatch(/^[1-9]\d*$/)
+    }
+  })
+
   test('bedrock model IDs carry no OpenRouter vendor prefix', () => {
     // `anthropic/claude-haiku-4.5` is OpenRouter's format; Bedrock takes its own
     // id, and the slashed form fails at request time, not deploy time.
