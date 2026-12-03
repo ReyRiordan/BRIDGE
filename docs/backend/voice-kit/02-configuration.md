@@ -123,6 +123,10 @@ Read at call time by `runtime/bridge/store.py` (runtime) and `api/session_store.
 |---|---|---|---|
 | `BRIDGE_ADMIN_PASSWORD` | control plane | unset | The one shared password for the results page (`api/admin.py`), read at request time. Deployed, it is an SSM secret: the API Lambda gets `SECRETS_FROM_SSM=BRIDGE_ADMIN_PASSWORD` (`API_SECRET_NAMES` in `amplify/constants.ts`) and the runtime's prefixes. Unset, login answers 503, except under `BRIDGE_LOCAL`, where `local` is accepted (with a startup warning). It also keys the token signature, so changing it invalidates every token |
 
+## Logging
+
+The kit logs through stdlib `logging` under `voice_kit.*`. Neither host configures stdlib logging otherwise (uvicorn sets up only its own loggers), so both entrypoints, `api/main.py` and `runtime/bridge/app.py`, call `voice_kit.enable_logging()`. It attaches one stderr handler to the `voice_kit` logger at INFO, and calling it again does nothing. Without it the root logger's WARNING threshold drops every kit INFO line. Those include `Fetched N KVS ICE server(s) for channel <prefix>-<i>` (on both sides), `Using TURN URI …` and the candidate histogram. Records still propagate, so pytest's `caplog` sees them. pipecat logs separately, through loguru.
+
 ## AWS static keys (local dev only)
 
 | Env var | Consumer | Notes |

@@ -18,7 +18,7 @@ import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
-from voice_kit import create_voice_router, register_exception_handlers
+from voice_kit import create_voice_router, enable_logging, register_exception_handlers
 
 from api import admin, scenario, sessions
 
@@ -39,6 +39,9 @@ async def authorize(request: Request, session_id: str) -> None:
     docs/backend/voice-kit/01-integration-guide.md).
     """
 
+
+# Without it the kit's INFO lines (e.g. which KVS channel /start used) are dropped.
+enable_logging()
 
 app = FastAPI(title="BRIDGE control plane")
 
