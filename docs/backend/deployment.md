@@ -179,7 +179,7 @@ aws service-quotas list-requested-service-quota-change-history --region us-east-
 | Developer | 150 | $300/mo |
 | Growth | 500 | $1.5k/mo |
 
-A reply holds a slot only while it is generated. At 25 sessions, generations averaged ~1.1 in flight with a peak of 8 (about 1 reply/s × ~1.1 s each), which scales to ~13 on average and ~25 at normal peaks for 300 sessions, against Builder's 50. Scaling the 25-session burst peak linearly instead gives ~96, which is Developer territory. That bound is pessimistic, because the load test aligns turns more tightly than a class does, so the 100-session stage measures the peak directly (the TTS concurrency query below). Over the plan's limit, Inworld serves traffic best-effort rather than answering 429: the 25 stage ran 8 concurrent on On-Demand's 5 with no 429s. Builder's fee comes back as usage credit: Flash costs $9 per 1M characters there, and a class run is ~900k characters (~$8), so the $100 is the whole cost. An upgrade starts a new billing cycle immediately, so upgrade when the 100-session load test and the class both fit inside one month, then cancel (cancellation takes effect at the end of the period). If the 100-session peak × 3 exceeds 50, or the 300-session test shows more than 50 concurrent generations, take Developer for that month only. The plan is a billing change on the owner's Inworld account, not something deployed from here.
+A reply holds a slot only while it is generated. At 25 sessions, generations averaged ~1.1 in flight with a peak of 8 (about 1 reply/s × ~1.1 s each), which scales to ~13 on average and ~25 at normal peaks for 300 sessions, against Builder's 50. Scaling the 25-session burst peak linearly instead gives ~96, which is Developer territory. That bound is pessimistic, because the load test aligns turns more tightly than a class does, so the 100-session stage measures the peak directly (the TTS concurrency query below). Over the plan's limit, Inworld refuses the generation with an immediate 429 (measured on On-Demand: exactly 6 concurrent succeed, the rest 429). The runtime retries a 429 three times with jittered backoff (≤ 2 s), so a short burst over the limit costs latency, and a sustained one ends in a failed reply. The 25 stage's apparent peak of 8 included stalled calls (below) that were not holding a slot. Builder's fee comes back as usage credit: Flash costs $9 per 1M characters there, and a class run is ~900k characters (~$8), so the $100 is the whole cost. An upgrade starts a new billing cycle immediately, so upgrade when the 100-session load test and the class both fit inside one month, then cancel (cancellation takes effect at the end of the period). If the 100-session peak × 3 exceeds 50, or the 300-session test shows more than 50 concurrent generations, take Developer for that month only. The plan is a billing change on the owner's Inworld account, not something deployed from here.
 
 ### Load test
 
@@ -283,11 +283,21 @@ filter @message like /\[timing\]/
 | parse @message /\[timing\] (?<stage>[A-Za-z-]+) \([^)]*\): (?<secs>[\d.]+)s/
 | stats count() as n, pct(secs, 50) as p50, pct(secs, 95) as p95, max(secs) as max by stage
 
+# TTS phases per call: where a slow generation spends its time
+filter @message like /\[tts\]/
+| parse @message /headers=(?<headers>[\d.]+)s first_audio=(?<first>[\d.]+)s total=(?<total>[\d.]+)s/
+| stats count() as n, pct(headers, 50) as p50_headers, pct(headers, 99) as p99_headers,
+        pct(first, 95) as p95_first_audio, pct(total, 90) as p90_total, pct(total, 95) as p95_total
+
 # TTS concurrency (the Inworld plan): export the rows, then each call ran from
-# @timestamp - secs to @timestamp; the peak overlap is the concurrent generations
-filter @message like /\[timing\] TTS/
-| parse @message /TTS \([^)]*\): (?<secs>[\d.]+)s/
-| display @timestamp, @logStream, secs | limit 10000
+# @timestamp - total to @timestamp; the peak overlap is the concurrent generations
+filter @message like /\[tts\]/
+| parse @message /total=(?<total>[\d.]+)s/
+| display @timestamp, @logStream, total | limit 10000
+
+# Inworld 429s absorbed by retries (the plan limit being hit)
+filter @message like /\[retry\] inworld-tts/
+| stats count() by bin(1m)
 
 # Retries by call and attempt
 filter @message like /\[retry\]/
@@ -324,8 +334,8 @@ The 25 stage ran from a c7i.4xlarge (16 processes) with a 10 s ramp. Bars met: 0
 
 - **Token caps.** Completion tokens include reasoning: completion minus reasoning was ≥ 9 on every call, and reasoning p99 was 126 (patient) and 158 (referee). Completion p99 was 164 and 173, max 168 and 186, so both caps went to 1024 (from 4096 / 2048). At 300 sessions the busiest minute (×12: ~1440 calls, ~2.65M prompt tokens) then reserves ~4.1M tokens/min, ~6.2M with 1.5× headroom, against the 15M requested. A 2× p99 cap (330 / 350) would save only ~1M of reservation but leave ~1.9× room over the largest call.
 - **Bedrock.** The peak of ~237k tokens/min projects to ~4.3M at 300 sessions with 1.5× headroom, inside the 15M requested, so the request stands.
-- **Reply latency and TTS.** Reply p95 (10.0 s) sits ~4.5 s above text p95 (5.5 s). The gap is TTS, which is bimodal: 192 of 215 generations took ~0.3–1.2 s and 23 (11%) took a near-constant ~5–6.6 s, with no `[retry]` and no 429. The slow ones are not a plan limit: they occur with a single generation in flight, at any turn of a session, across all 25 containers. The cause is not yet known (Inworld's side or the connection path; the timing covers the whole streamed reply, so it cannot separate time-to-first-byte from generation).
-- **Connect time.** Sessions that landed on a warm AgentCore container connected in 4–7 s. The 15 that needed a cold container took 15–26 s, because `/signal` waits for the container to start (API Lambda `/signal` max 21.5 s against its 30 s timeout).
+- **Reply latency and TTS.** Reply p95 (10.0 s) sits ~4.5 s above text p95 (5.5 s). The gap is TTS, which is bimodal: 192 of 215 generations took ~0.3–1.2 s and 23 (11%) took a near-constant ~5–6.6 s, with no `[retry]` and no 429. The slow ones are not a plan limit: they occur with a single generation in flight, at any turn of a session, across all 25 containers. They also do not reproduce outside AWS: 140 direct calls from a laptop (same model, voice, request shape and a fresh connection per call, sequential and in bursts of 5–20) never exceeded 1 s, and first audio arrived after ~0.13 s. Since the calls over the plan limit in those bursts were refused with an immediate 429, a stalled call in the load test was not holding an Inworld slot either. That points at connection setup from AgentCore's network (each call opened a new HTTPS connection) rather than at Inworld. The provider now reuses one keep-alive connection per worker thread and logs each call's phases on a `[tts]` line (`headers`, `first_audio`, `total`), so the next stage shows whether the stall is gone and, if not, which phase it is in (query below).
+- **Connect time.** 10 sessions landed on a container AgentCore already had running and connected in 4–7 s (`/signal` 2–4 s). The other 15 each needed a new microVM and connected in 15–26 s (`/signal` 14.6–21.5 s). Lined up against the runtime logs, a new microVM spends **12–17 s inside AgentCore before the container prints its first line**; once up, the process starts and answers the offer in 1–2 s, as on a warm one. The wait is AgentCore provisioning, outside the code. The API Lambda's timeout is therefore 60 s (`API_LAMBDA` in `amplify/constants.ts`; it was 30 s), so a slower provisioning burst at 300 sessions does not turn into a failed `/signal`. The 100 and 300 stages report the `/signal` distribution (the Lambda's `REPORT` durations).
 
 **Chrome relay allocations per browser session: 3** (measured in Chromium on the SPA with `max-bundle`, Voice and Text mode, 2026-12-03: 1 UDP and 2 TLS relay candidates, all three kept once connected). Under the default `bundlePolicy: 'balanced'`, Chrome gathered separately for the audio and the data-channel m-line, each taking 1 UDP and 2 TLS allocations on the one `/start` server: 6 while connecting, 3 once the answer bundled them, above the ≤ 3 the 128-channel pool assumes. The SPA therefore sets `bundlePolicy: 'max-bundle'` (`web/src/voice/webrtc.service.ts`), so Chrome gathers once.
 

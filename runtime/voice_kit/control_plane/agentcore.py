@@ -117,7 +117,7 @@ class AgentCoreInvoker(Invoker):
         session_id = payload.get("session_id")
         try:
             # Worst case adds well under a second of backoff (3 attempts,
-            # 2 jittered sleeps), far inside the API Lambda's 30 s.
+            # 2 jittered sleeps), far inside the API Lambda's 60 s.
             response = retry_sync(
                 lambda: _get_client().invoke_agent_runtime(
                     agentRuntimeArn=self._runtime_arn or settings.voice_runtime_arn,
