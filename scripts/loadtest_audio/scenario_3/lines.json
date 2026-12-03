@@ -1,0 +1,17 @@
+{
+  "scenario_id": "scenario_3",
+  "lines": [
+    {"id": "01_autonomy", "kind": "helpful", "action": "Acknowledge autonomy and outside pressures",
+     "text": "I hear that you have a lot waiting for you at work, and in the end this is your decision to make."},
+    {"id": "02_barrier", "kind": "helpful", "action": "Explore the specific barrier",
+     "text": "What is it at work that you're most worried about missing? Is there anyone we could call for you?"},
+    {"id": "03_timeline", "kind": "helpful", "action": "Give a concrete timeline",
+     "text": "I'll find out exactly when the endoscopy is scheduled and come back to update you by eleven o'clock."},
+    {"id": "04_offer_control", "kind": "helpful", "action": "Offer control",
+     "text": "Would you like to speak with the attending directly about your options?"},
+    {"id": "05_neutral_name", "kind": "neutral", "action": null,
+     "text": "Hi, my name is Alex, I'm one of the medical students working with the team today."},
+    {"id": "06_neutral_sleep", "kind": "neutral", "action": null,
+     "text": "How did you sleep last night?"}
+  ]
+}

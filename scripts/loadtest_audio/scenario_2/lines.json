@@ -1,0 +1,17 @@
+{
+  "scenario_id": "scenario_2",
+  "lines": [
+    {"id": "01_apologize", "kind": "helpful", "action": "Acknowledge frustration and apologize",
+     "text": "I'm really sorry you waited over an hour, and that you got different instructions. That would frustrate anyone."},
+    {"id": "02_clarify", "kind": "helpful", "action": "Clarify the misunderstanding",
+     "text": "Can you tell me what you were told about today's visit? I want to understand where the mix-up happened."},
+    {"id": "03_problem_solve", "kind": "helpful", "action": "Collaborative problem-solving",
+     "text": "Here's what we can still do today: I can order your labs now and we can set up a follow-up to go over the results."},
+    {"id": "04_offer_control", "kind": "helpful", "action": "Offer control",
+     "text": "Would you rather go over your other concerns today, or get the labs drawn first and come back?"},
+    {"id": "05_neutral_name", "kind": "neutral", "action": null,
+     "text": "Hi, my name is Alex, I'm one of the medical students working with the team today."},
+    {"id": "06_neutral_meds", "kind": "neutral", "action": null,
+     "text": "Are you taking any medications at the moment?"}
+  ]
+}
