@@ -23,6 +23,7 @@ from typing import Optional
 
 from ..config import settings
 from ..errors import UpstreamServiceError
+from ..retry import retry_sync
 from .invoker import Invoker
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,21 @@ logger = logging.getLogger(__name__)
 # non-AWS imports). Region is resolved automatically in-Lambda;
 # settings.aws_region is mainly for local runs.
 _agentcore_client = None
+
+
+# ClientError codes worth another attempt. ServiceQuotaExceededException is
+# what the per-account session-creation rate quota raises. A throttled invoke
+# was never processed, so repeating a signal or an end is safe.
+_THROTTLE_CODES = frozenset({"ThrottlingException", "ServiceQuotaExceededException"})
+
+
+def _is_throttle(exc: BaseException) -> bool:
+    import botocore.exceptions
+
+    return (
+        isinstance(exc, botocore.exceptions.ClientError)
+        and exc.response.get("Error", {}).get("Code") in _THROTTLE_CODES
+    )
 
 
 def _get_client():
@@ -100,10 +116,16 @@ class AgentCoreInvoker(Invoker):
 
         session_id = payload.get("session_id")
         try:
-            response = _get_client().invoke_agent_runtime(
-                agentRuntimeArn=self._runtime_arn or settings.voice_runtime_arn,
-                runtimeSessionId=runtime_session_id,
-                payload=json.dumps(payload).encode("utf-8"),
+            # Worst case adds well under a second of backoff (3 attempts,
+            # 2 jittered sleeps), far inside the API Lambda's 30 s.
+            response = retry_sync(
+                lambda: _get_client().invoke_agent_runtime(
+                    agentRuntimeArn=self._runtime_arn or settings.voice_runtime_arn,
+                    runtimeSessionId=runtime_session_id,
+                    payload=json.dumps(payload).encode("utf-8"),
+                ),
+                retryable=_is_throttle,
+                label="agentcore-invoke",
             )
         except (
             botocore.exceptions.BotoCoreError,
