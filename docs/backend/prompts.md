@@ -10,6 +10,8 @@ runtime image at `/app/resources`) and is assembled by `runtime/bridge/`.
 | `resources/scenarios/<id>/patient.txt` | `config.load_patient_prompt_template(id)` (`SCENARIOS_DIR`) | `patient.build_patient_prompt()` |
 | `resources/scenarios/<id>/patient.json` | `config.load_patient_case(id)` (`SCENARIOS_DIR`) | `patient.build_patient_prompt()` |
 
+Both calls carry an output-token cap that includes reasoning tokens: `REFEREE_MAX_TOKENS` (deployed 2048) and the patient's `LLM_MAX_TOKENS` (deployed 4096). A cap below the reasoning budget returns an empty reply, so tune them from the `[usage]` log lines, not by guessing (`voice-kit/02-configuration.md`).
+
 ## Referee
 
 Per turn the referee gets a JSON user message built by

@@ -103,6 +103,14 @@ Mute the local mic while the agent's TTS is audibly playing, or speaker echo re-
 **25. Fresh `runtime_session_id` on every reconnect.**
 On ICE stall or a dropped connection, call `/start` again for a new affinity key (possibly a new container) but keep the same `session_id` so the context provider reloads the same conversation. See `docs/frontend/voice-client.md`.
 
+## Provider quotas
+
+**41. Bedrock reserves max output tokens against TPM: always send a cap.**
+Bedrock charges a request's input tokens plus its *maximum* output tokens against the tokens-per-minute quota when the request starts, and settles to the real count afterwards. A request with no cap reserves the model's default maximum, so a handful of concurrent turns can exhaust the TPM quota while using a fraction of it, and the overflow comes back as 429s. *Fix:* `LLM_MAX_TOKENS` and `REFEREE_MAX_TOKENS` are pinned in `VOICE_CONFIG`, sent as `max_completion_tokens`. The cap includes reasoning tokens, and one below the reasoning budget returns an empty reply, so size it from the `[usage]` log lines (about 2× the p99 completion tokens), never by guessing low. Throttles that still happen are retried (`02-configuration.md#retries`).
+
+**42. Inworld's limit is plan concurrency; 429s are best-effort and carry no `Retry-After`.**
+Inworld TTS limits concurrent requests per plan rather than requests per second. Traffic above that concurrency is served best-effort, so under load some requests get 429 and others succeed, with no `Retry-After` to say when to come back. *Fix:* `InworldTTS.stream_tts_sync` retries the request phase with jittered backoff, which spreads sessions that were throttled together, and never retries after the first audio chunk, since a replay would repeat speech. Concurrency headroom comes from the plan (`../deployment.md#capacity`), not from more retries.
+
 ## Dependencies
 
 **26. pipecat-ai 1.3.0, loosely pinned — pin it.**

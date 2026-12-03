@@ -200,6 +200,7 @@ class LLMProcessor(FrameProcessor):
         model: str,
         reasoning_effort: ReasoningEffort = "none",
         providers: Optional[List[str]] = None,
+        max_tokens: Optional[int] = None,
         initial_history: Optional[List[TranscriptMessage]] = None,
         turn_gate: Optional[Callable[[], bool]] = None,
         turn_context: Optional[Callable[[], Optional[str]]] = None,
@@ -210,6 +211,7 @@ class LLMProcessor(FrameProcessor):
         self._model = model
         self._reasoning_effort = reasoning_effort
         self._providers = providers
+        self._max_tokens = max_tokens
         self._history: List[TranscriptMessage] = list(initial_history or [])
         self._turn_gate = turn_gate
         self._turn_context = turn_context
@@ -240,6 +242,8 @@ class LLMProcessor(FrameProcessor):
             model=self._model,
             reasoning_effort=self._reasoning_effort,
             providers=self._providers,
+            max_tokens=self._max_tokens,
+            label="patient",
         )
         # Roles are already chat-API-native (user/assistant) — no mapping needed.
         messages: List[Dict] = [

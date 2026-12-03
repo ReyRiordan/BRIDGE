@@ -65,6 +65,13 @@ export const VOICE_CONFIG: Record<string, string> = {
   // `medium`, not `low`: at the top escalation bands `low` speaks in calm full
   // sentences where the persona tables ask for yelling and single words.
   LLM_REASONING: 'medium',
+  // Output-token cap, reasoning tokens included (sent as max_completion_tokens).
+  // Bedrock reserves input + max output tokens against the TPM quota when a
+  // request starts, so an uncapped call reserves the model's default maximum
+  // and silently shrinks how many calls the quota admits (voice-kit gotcha
+  // #41). Generous on purpose: a cap below the reasoning budget truncates the
+  // reply to empty. Retune to ~2x the measured p99 completion tokens.
+  LLM_MAX_TOKENS: '4096',
   // Public regional endpoint, not a secret — a plain env var rather than an SSM
   // entry. Unset, BedrockChat builds the request URL `None/chat/completions`.
   // The region must match the deploy region, and the signing service must
@@ -119,6 +126,9 @@ export const VOICE_CONFIG: Record<string, string> = {
   REFEREE_PROVIDER: 'bedrock',
   REFEREE_MODEL: 'us.openai.gpt-6-luna',
   REFEREE_REASONING: 'low',
+  // Same TPM-reservation reason as LLM_MAX_TOKENS; the referee's JSON verdict
+  // is short, but `low` reasoning still counts against the cap.
+  REFEREE_MAX_TOKENS: '2048',
   // The referee is on the serial critical path of every turn, so it fails open
   // rather than making the student wait.
   REFEREE_TIMEOUT_SECONDS: '7',

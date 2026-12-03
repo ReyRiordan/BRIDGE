@@ -319,6 +319,29 @@ def test_referee_llm_carries_its_own_provider_model_reasoning(monkeypatch):
     assert llm.reasoning_effort == "medium"
 
 
+@pytest.mark.parametrize("provider", ["openrouter", "bedrock"])
+def test_referee_llm_carries_its_token_cap_and_usage_label(monkeypatch, provider):
+    """REFEREE_MAX_TOKENS reaches both branches; [usage] lines say referee."""
+    from bridge import config, referee
+
+    monkeypatch.setattr(config, "REFEREE_PROVIDER", provider)
+    monkeypatch.setattr(config, "REFEREE_MAX_TOKENS", 2048)
+
+    llm = referee.build_referee_llm(timeout_seconds=7.0)
+
+    assert llm.max_tokens == 2048
+    assert llm.label == "referee"
+
+
+def test_referee_max_tokens_zero_sends_no_cap(monkeypatch):
+    from bridge import config, referee
+
+    monkeypatch.setattr(config, "REFEREE_PROVIDER", "bedrock")
+    monkeypatch.setattr(config, "REFEREE_MAX_TOKENS", 0)
+
+    assert referee.build_referee_llm(timeout_seconds=7.0).max_tokens is None
+
+
 # ---------------------------------------------------------------------------
 # parse_referee_verdict — the whole safety margin on a provider that ignores
 # response_format (BedrockChat does), so these are not hypothetical inputs.

@@ -19,6 +19,8 @@ import aiohttp
 import numpy as np
 from numpy.typing import NDArray
 
+from ..retry import retry_async
+
 # NOTE: `soundfile` is imported lazily inside TogetherSTT.transcribe_stream (not at
 # module scope) because it dlopen()s the native libsndfile.so at import time —
 # importing this module must not require libsndfile unless Together is used.
@@ -123,6 +125,25 @@ class TogetherSTT(BaseSTT):
                 os.unlink(temp_path)
 
 
+# Transcribe exceptions worth another attempt at stream start, by name so the
+# SDK stays a lazy import. ThrottlingException is matched in case an SDK
+# release adds it; today's amazon_transcribe raises LimitExceededException.
+_TRANSCRIBE_RETRYABLE = frozenset(
+    {"LimitExceededException", "ThrottlingException", "ServiceUnavailableException"}
+)
+
+
+def _is_retryable_transcribe_error(exc: BaseException) -> bool:
+    import amazon_transcribe.exceptions as transcribe_errors
+
+    retryable = tuple(
+        cls
+        for name in _TRANSCRIBE_RETRYABLE
+        if isinstance(cls := getattr(transcribe_errors, name, None), type)
+    )
+    return isinstance(exc, retryable)
+
+
 class _StaticCredentialResolver:
     """Credential resolver that returns a fixed access key and secret."""
 
@@ -192,10 +213,16 @@ class AmazonTranscribeSTT(BaseSTT):
         pcm_bytes = arr.tobytes()
 
         try:
-            stream = await self.client.start_stream_transcription(
-                language_code="en-US",
-                media_sample_rate_hz=sr,
-                media_encoding="pcm",
+            # Retried only here, before any audio is sent: a throttled start
+            # opened no stream, so starting again replays nothing.
+            stream = await retry_async(
+                lambda: self.client.start_stream_transcription(
+                    language_code="en-US",
+                    media_sample_rate_hz=sr,
+                    media_encoding="pcm",
+                ),
+                retryable=_is_retryable_transcribe_error,
+                label="transcribe-start",
             )
 
             async def send_audio():

@@ -124,6 +124,7 @@ def build_game_processors(args) -> list:
             model=settings.llm_model,
             reasoning_effort=settings.llm_reasoning,
             providers=settings.llm_providers,
+            max_tokens=settings.llm_max_tokens,
             initial_history=args.initial_history,
             # A finished game still transcribes the student, but the patient
             # says nothing more.

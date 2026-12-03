@@ -91,6 +91,8 @@ def test_bedrock_ignores_response_format_with_a_warning(
     client.model = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     client.reasoning_effort = "none"
     client.timeout = None
+    client.max_tokens = None
+    client.label = "llm"
     monkeypatch.setattr(BedrockChat, "_sign", lambda self, url, body: {})
 
     with caplog.at_level(logging.WARNING, logger=llm_module.__name__):

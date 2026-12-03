@@ -92,6 +92,54 @@ def test_botocore_errors_surface_as_upstream_service_error(client):
         _run(AgentCoreInvoker(runtime_arn="arn").signal("s", "r" * 33, sdp="o"))
 
 
+def _client_error(code: str):
+    import botocore.exceptions
+
+    return botocore.exceptions.ClientError(
+        {"Error": {"Code": code, "Message": code}}, "InvokeAgentRuntime"
+    )
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    from voice_kit import retry
+
+    monkeypatch.setattr(retry.time, "sleep", lambda _s: None)
+
+
+@pytest.mark.parametrize(
+    "code", ["ThrottlingException", "ServiceQuotaExceededException"]
+)
+def test_a_throttled_invoke_is_retried_then_succeeds(client, no_sleep, code):
+    client.invoke_agent_runtime.side_effect = [
+        _client_error(code),
+        {"response": io.BytesIO(json.dumps({"sdp": "a", "type": "answer"}).encode())},
+    ]
+
+    answer = _run(AgentCoreInvoker(runtime_arn="arn").signal("s", "r" * 33, sdp="o"))
+
+    assert answer == {"sdp": "a", "type": "answer"}
+    assert client.invoke_agent_runtime.call_count == 2
+
+
+def test_access_denied_is_not_retried(client, no_sleep):
+    client.invoke_agent_runtime.side_effect = _client_error("AccessDeniedException")
+
+    with pytest.raises(UpstreamServiceError):
+        _run(AgentCoreInvoker(runtime_arn="arn").signal("s", "r" * 33, sdp="o"))
+
+    assert client.invoke_agent_runtime.call_count == 1
+
+
+def test_exhausted_throttle_retries_raise_as_today(client, no_sleep):
+    client.invoke_agent_runtime.side_effect = _client_error("ThrottlingException")
+
+    with pytest.raises(UpstreamServiceError):
+        _run(AgentCoreInvoker(runtime_arn="arn").end("s", "r" * 33))
+
+    assert client.invoke_agent_runtime.call_count == 3
+
+
 def test_error_bodies_surface_as_upstream_service_error(client):
     _respond_with(client, {"error": "offer handling timed out"})
 

@@ -71,11 +71,26 @@ class VoiceKitSettings(BaseSettings):
     llm_reasoning: ReasoningEffort = Field(
         default="none", description="Reasoning effort level for the conversation LLM"
     )
+    llm_max_tokens: Optional[int] = Field(
+        default=None,
+        description="Output-token cap for the conversation LLM, reasoning included "
+        "(max_completion_tokens on bedrock, max_tokens on openrouter). Unset or 0 "
+        "sends none; on Bedrock an uncapped call reserves the model maximum "
+        "against the TPM quota",
+    )
     llm_providers: Optional[List[str]] = Field(
         default=None,
         description="Comma-separated list of OpenRouter providers to prioritize "
         "(silently ignored when llm_provider is bedrock)",
     )
+
+    @field_validator("llm_max_tokens", mode="before")
+    @classmethod
+    def parse_llm_max_tokens(cls, v):
+        # An empty env var means "unset", not a validation error.
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
     @field_validator("llm_providers", mode="before")
     @classmethod
