@@ -1,0 +1,17 @@
+{
+  "scenario_id": "scenario_1",
+  "lines": [
+    {"id": "01_caregiver", "kind": "helpful", "action": "Caregiver involvement",
+     "text": "Could your mom help me understand what usually helps you feel calmer when things get like this?"},
+    {"id": "02_environment", "kind": "helpful", "action": "Environmental",
+     "text": "Let me dim these lights and close the door so it's quieter in here, and I'll ask some of the staff to step out."},
+    {"id": "03_distress", "kind": "helpful", "action": "Acknowledge distress",
+     "text": "I can see this is really overwhelming for you right now. That makes sense."},
+    {"id": "04_delay", "kind": "helpful", "action": "Delay Procedure",
+     "text": "We don't have to do the IV right now. We can wait and do it later when you're ready."},
+    {"id": "05_neutral_name", "kind": "neutral", "action": null,
+     "text": "Hi, my name is Alex, I'm one of the medical students working with the team today."},
+    {"id": "06_neutral_pain", "kind": "neutral", "action": null,
+     "text": "Can you tell me where in your belly the pain is?"}
+  ]
+}

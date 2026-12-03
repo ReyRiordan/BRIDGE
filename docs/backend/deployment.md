@@ -93,7 +93,7 @@ aws dynamodb query --table-name "$TABLE" --index-name by_created \
 aws dynamodb delete-item --table-name "$TABLE" --key '{"session_id":{"S":"<id>"}}' --profile compass-test
 ```
 
-`cloud_voice_probe.py` creates a real item on every run, under NetID `probe`.
+`cloud_voice_probe.py` creates a real item on every run, under NetID `probe`; `load_test.py` creates one per session under NetID `loadtest`, and its `purge` deletes them ([Load test](#load-test)).
 
 ## Runbook
 
@@ -180,6 +180,128 @@ aws service-quotas list-requested-service-quota-change-history --region us-east-
 | Growth | 500 | $1.5k/mo |
 
 A reply holds a slot only while it is generated (~1 s with Flash), so the estimated need is 20–40 concurrent against Builder's 50. Builder's fee comes back as usage credit: Flash costs $9 per 1M characters there, and a class run is ~900k characters (~$8), so the $100 is the whole cost. An upgrade starts a new billing cycle immediately, so upgrade when the 100-session load test and the class both fit inside one month, then cancel (cancellation takes effect at the end of the period). If the 300-session test shows more than 50 concurrent generations, take Developer for that month only. The plan is a billing change on the owner's Inworld account, not something deployed from here.
+
+### Load test
+
+`scripts/load_test.py` drives real Voice-mode sessions against the deployed stack, to show it holds a class starting together. Each client is an aiortc peer that does what a student's browser does: `POST /sessions` (NetID `loadtest`, `mode: voice`), `/start`, an offer over the KVS relay, then a recorded student line every 15 s ± 3 s with silence in between, until `game_over` or 330 s, and `/end` in a `finally`. That exercises every limited path: TURN, Transcribe, both Bedrock agents, Inworld and DynamoDB. Each session is billable (AgentCore, Transcribe, Bedrock, Inworld, KVS), like a real student's.
+
+The lines are committed WAVs, `scripts/loadtest_audio/<scenario_id>/*.wav` (16 kHz mono), synthesized once with Polly from each folder's `lines.json`: four helpful lines written from the scenario's action descriptions, so the referee scores them and games progress, and two neutral ones. Change a `lines.json`, then run `python scripts/loadtest_audio/generate.py` (it only writes missing WAVs; `--force` rewrites them all).
+
+```bash
+python scripts/load_test.py run --api-base $API --sessions N --ramp-seconds S \
+  [--scenario ID] [--processes P] [--seed K] [--out DIR]
+python scripts/load_test.py summary DIR       # re-print a run's summary
+python scripts/load_test.py purge             # delete the netid=loadtest records (compass-test)
+```
+
+`run` spreads the N start times uniformly over S seconds and shards the clients round-robin over P worker processes (default: one per CPU), each one asyncio loop. A random scenario per session unless `--scenario` is set. It writes `turns.csv` and `sessions.csv` (default `loadtest-results/<UTC stamp>-n<N>/`, gitignored) and prints the summary:
+
+| Measure | Definition |
+|---|---|
+| Reply latency (per turn) | End of the played line → the first inbound audio frame above RMS 300 that follows ≥ 0.6 s of silence |
+| Text latency (per turn) | End of the played line → the patient's `transcript_update` |
+| Per session | ICE outcome and time to connect, the HTTP status of every control-plane call, `game_over` status and reason, what ended it (`game_over`, `cap`, `error`), error kinds |
+
+Replies are matched to turns first in, first out. A turn played after the game-ending turn gets no reply (the patient LLM is gated off once the game is over), so the summary counts unanswered turns separately from errors.
+
+**Where it runs.** One session runs from a laptop. For 25 and up, use one temporary EC2 instance, started for the run and terminated afterwards: one Python process can't drive 300 peers, and a laptop uplink can't carry them. A c7i.4xlarge (16 vCPU) on Amazon Linux 2023, reached through SSM Session Manager (no SSH key, no inbound port). The clients only call the public Function URL, so the instance profile carries `AmazonSSMManagedInstanceCore` and nothing else.
+
+```bash
+export AWS_PROFILE=compass-test AWS_REGION=us-east-1
+# One time: the SSM-only role and instance profile
+aws iam create-role --role-name BridgeLoadTestSSM --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+aws iam attach-role-policy --role-name BridgeLoadTestSSM \
+  --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+aws iam create-instance-profile --instance-profile-name BridgeLoadTestSSM
+aws iam add-role-to-instance-profile --instance-profile-name BridgeLoadTestSSM --role-name BridgeLoadTestSSM
+
+# Per test day: launch (default VPC, public IP; the default security group allows all egress)
+AMI=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+  --query Parameter.Value --output text)
+aws ec2 run-instances --image-id "$AMI" --instance-type c7i.4xlarge --count 1 \
+  --iam-instance-profile Name=BridgeLoadTestSSM \
+  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=bridge-loadtest}]' \
+  --query 'Instances[0].InstanceId' --output text
+aws ssm start-session --target <instance-id>       # needs the Session Manager plugin
+
+# On the instance
+sudo dnf install -y git python3.11 python3.11-pip
+git clone https://github.com/ReyRiordan/BRIDGE.git && cd BRIDGE
+python3.11 -m venv .venv && .venv/bin/pip install aiortc aiohttp "numpy<2" boto3
+ulimit -n 65536
+.venv/bin/python scripts/load_test.py run --api-base <function URL> --sessions 25 --ramp-seconds 10
+.venv/bin/python scripts/load_test.py summary loadtest-results/<run>   # copy the summary out
+
+# Afterwards, from the laptop
+aws ec2 terminate-instances --instance-ids <instance-id>
+aws ec2 describe-instances --filters Name=tag:Name,Values=bridge-loadtest \
+  --query 'Reservations[].Instances[].State.Name'                # only "terminated"
+```
+
+`amplify_outputs.json` is not committed, so pass `--api-base` on the instance (`custom.apiUrl` from the laptop's copy).
+
+**Stages.** Run them in order, and never run a stage whose quota hasn't landed: it would just measure the old limit.
+
+| Stage | Command | Gate | Pass bar |
+|---|---|---|---|
+| Baseline | `run --sessions 1` | — | 0 errors; record p95 reply latency |
+| 25 | `run --sessions 25 --ramp-seconds 10` | current quotas | 0 ICE failures, 0 non-2xx, no unabsorbed throttles |
+| 100 | `run --sessions 100 --ramp-seconds 30` | `L-0599F82B` ≥ 300 and Inworld on Builder | the same, and p95 reply latency ≤ baseline + 1 s |
+| 300 | `run --sessions 300 --ramp-seconds 60` | `L-AB39D760` ≥ the requested value | the same, and every session ends in `game_over` or `cap`; report the Inworld 429 rate |
+
+After the 25 stage, set `LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS` to 2× the measured p99 completion tokens (the usage query below) and redeploy. If the projected need, peak tokens/min × 300/25 × 1.5, is above 15M, file an updated Bedrock request for `L-AB39D760`. If the 300 stage exhausts Inworld retries, take Developer for the month (above) and re-run.
+
+**Server-side numbers** come from CloudWatch Logs Insights, not the client. Run each over the stage's time window, on the runtime log group (`/aws/bedrock-agentcore/runtimes/Voice_d8vcc5ya6qjw1_main_branch-*-DEFAULT`) unless noted:
+
+```text
+# Tokens per turn by label (the token caps: 2× p99 completion)
+filter @message like /\[usage\]/
+| parse @message "label=* model=* prompt=* completion=* reasoning=*" as label, model, prompt, completion, reasoning
+| stats count() as calls, avg(prompt) as avg_prompt, pct(completion, 50) as p50_completion,
+        pct(completion, 99) as p99_completion, max(completion) as max_completion by label
+
+# Peak tokens per minute (prompt + completion, both labels; the Bedrock quota)
+filter @message like /\[usage\]/
+| parse @message "prompt=* completion=* reasoning=" as prompt, completion
+| stats sum(prompt) + sum(completion) as tokens by bin(1m)
+| sort tokens desc | limit 5
+
+# Provider durations: ASR, patient-LLM and TTS. The referee's own `[timing] … referee=…s`
+# line comes from the `bridge` logger, which the runtime leaves at the root's WARNING,
+# so it never reaches CloudWatch.
+filter @message like /\[timing\]/
+| parse @message /\[timing\] (?<stage>[A-Za-z-]+) \([^)]*\): (?<secs>[\d.]+)s/
+| stats count() as n, pct(secs, 50) as p50, pct(secs, 95) as p95, max(secs) as max by stage
+
+# Retries by call and attempt
+filter @message like /\[retry\]/
+| parse @message "[retry] * attempt */*:" as label, attempt, attempts
+| stats count() by label, attempt
+
+# Unabsorbed throttles: throttle text outside a [retry] line is a call whose retries ran out
+filter @message like /(?i)(throttl|429|too many requests)/ and @message not like /\[retry\]/
+| fields @timestamp, @message | sort @timestamp | limit 50
+
+# KVS throttles (API Lambda log group: /aws/lambda/amplify-d8vcc5ya6qjw1-main-branc-BridgeApi*)
+filter @message like /ClientLimitExceeded/
+| stats count() by bin(1m)
+```
+
+**Browser TURN allocations** are counted by hand, because the load clients can't show them: aiortc allocates on one URI only, while Chrome allocates once per URI. Start one real SPA session in Chrome with `chrome://webrtc-internals` open and count the relay candidates gathered (`icecandidate` events with `typ relay`, or the local candidates of type `relay` in the stats). The 128-channel pool assumes ≤ 3; if the count is higher, raise `KVS_CHANNEL_COUNT` before the 300 stage.
+
+**Purge after every stage.** Load-test records would otherwise sit in the collaborators' study data. `purge` queries the `by_created` GSI for `netid = loadtest`, deletes those items and re-queries to confirm none remain; it runs from the laptop with `compass-test` credentials (`--table` if more than one `BridgeSessions` table exists). The cloud probe's `probe` items are left alone. To check by hand, run the GSI query under [Session records table](#session-records-table) with `":n":{"S":"loadtest"}`.
+
+**Results.**
+
+| Stage | Date | Sessions OK | ICE fail | Non-2xx | Reply p50 / p95 / max | Text p50 / p95 | Unabsorbed throttles | Peak tokens/min | p99 completion (patient / referee) |
+|---|---|---|---|---|---|---|---|---|---|
+| Baseline (1) | 2026-12-03 | 1/1 (`game_over` success, 5 turns) | 0 | 0 | 4.93 / 6.23 / 6.34 s | 4.39 / 5.71 s | 0 | ~9.3k | 122 / 133 |
+| 25 | | | | | | | | | |
+| 100 | | | | | | | | | |
+| 300 | | | | | | | | | |
+
+The baseline ran from a laptop: one session on `scenario_1`, connected in 6.7 s; the token figures are one game's worth (6 patient and 7 referee calls), so the caps wait for the 25 stage. Chrome relay allocations per browser session: not yet counted.
 
 ## Cost
 
