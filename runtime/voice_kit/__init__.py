@@ -38,11 +38,13 @@ from .control_plane.invoker import Invoker, get_invoker
 from .control_plane.local import LocalInvoker
 from .control_plane.router import create_voice_router
 from .errors import UpstreamServiceError, VoiceKitError, register_exception_handlers
+from .logs import enable_logging
 from .types import IceServerConfig, TranscriptMessage, VoiceConfig
 
 __all__ = [
     "ReasoningEffort",
     "configure",
+    "enable_logging",
     "settings",
     "ContextProvider",
     "ProcessorFactory",

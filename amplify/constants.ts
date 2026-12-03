@@ -95,7 +95,7 @@ export const VOICE_CONFIG: Record<string, string> = {
   // lists the UDP one first — which never completes an allocation from
   // AgentCore's managed PUBLIC network. Pin TLS-over-TCP so the transport is a
   // deploy-time choice, not KVS list order. Runtime-side only: the browser
-  // still receives every URI from /start. See voice-kit gotcha #37.
+  // still receives every URI of one server from /start. See voice-kit gotcha #37.
   TURN_TRANSPORT: 'turns_tcp',
 
   // --- TTS
@@ -132,10 +132,26 @@ export const VOICE_CONFIG: Record<string, string> = {
 };
 
 /**
+ * Size of the KVS signaling-channel pool. KVS caps every channel at 50
+ * concurrent TURN allocations and 5 TPS on each of DescribeSignalingChannel,
+ * GetSignalingChannelEndpoint and GetIceServerConfig, and AWS will not raise
+ * either, so capacity comes from more channels. A session holds 1 runtime
+ * allocation plus up to 3 browser ones (one per URI of its single server); 300
+ * sessions spread at random over 128 channels puts about 7 on the busiest one,
+ * i.e. <= 28 allocations. See voice-kit gotcha #40.
+ */
+export const KVS_CHANNEL_COUNT = 128;
+
+/** Name of pool channel `i`; `voice_kit.kvs.pick_channel` builds the same. */
+export function kvsChannelName(prefix: string, i: number): string {
+  return `${prefix}-${i}`;
+}
+
+/**
  * AgentCore runtime names are unique PER ACCOUNT, so the shared default
  * ('VoiceRuntime') makes the second backend fail with `AlreadyExists` — the
  * sandbox and branch stacks coexist by design. Derive one per backend, the same
- * reasoning as the KVS channel name.
+ * reasoning as the KVS channel prefix.
  *
  * The API accepts `[a-zA-Z][a-zA-Z0-9_]{0,47}`: letters, digits and
  * underscores only, so the stack name's hyphens cannot be used raw.

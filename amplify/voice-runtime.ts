@@ -2,7 +2,7 @@
 // Voice runtime infra — Pipecat pipeline on AWS Bedrock AgentCore Runtime.
 //
 // Drop-in for an Amplify Gen 2 backend.ts (CDK). Call addVoiceRuntime(...) from
-// your backend.ts and it provisions: the KVS signaling channel, the AgentCore
+// your backend.ts and it provisions: the KVS signaling-channel pool, the AgentCore
 // runtime built from Dockerfile.voice (on AgentCore's managed PUBLIC network —
 // no VPC, no NAT gateway), all task-role grants, and the API-Lambda-side wiring
 // (grantInvoke + env vars + browser-side KVS grants).
@@ -56,12 +56,19 @@ export interface VoiceRuntimeProps {
   /** Runtime construct name (default 'VoiceRuntime'). */
   runtimeName?: string;
   /**
-   * Explicit KVS signaling channel name (default 'VoiceKitSignalingChannel').
-   * The name is set explicitly because CloudFormation exposes no name
-   * attribute and the runtime looks the channel up by name via
-   * describe_signaling_channel(ChannelName=...). Must be unique per account.
+   * Prefix of the KVS signaling-channel pool (default 'VoiceKitSignalingChannel').
+   * Channel `i` is named `${channelPrefix}-${i}`. Names are set explicitly
+   * because CloudFormation exposes no name attribute and both sides look a
+   * channel up by name via describe_signaling_channel(ChannelName=...). Must be
+   * unique per account, so derive it per backend.
    */
-  channelName?: string;
+  channelPrefix?: string;
+  /**
+   * Number of channels in the pool (default 1). Each fetch_ice_servers call
+   * picks one at random, so TURN allocations (50 per channel) and the per-channel
+   * 5 TPS API limits spread across the pool.
+   */
+  channelCount?: number;
   /** API Lambdas that proxy signaling to the runtime (usually [apiLambda]). */
   invokers: LambdaFunction[];
   /** Extra env vars for the runtime (e.g. your table names, SYSTEM_PROMPT). */
@@ -75,17 +82,39 @@ export interface VoiceRuntimeProps {
   extraRuntimePolicies?: PolicyStatement[];
 }
 
+// The three KVS calls fetch_ice_servers makes, granted to both sides.
+const KVS_ACTIONS = [
+  'kinesisvideo:DescribeSignalingChannel',
+  'kinesisvideo:GetSignalingChannelEndpoint',
+  'kinesisvideo:GetIceServerConfig',
+];
+
 export function addVoiceRuntime(props: VoiceRuntimeProps) {
   const { stack } = props;
-  const channelName = props.channelName ?? 'VoiceKitSignalingChannel';
+  const channelPrefix = props.channelPrefix ?? 'VoiceKitSignalingChannel';
+  const channelCount = props.channelCount ?? 1;
+  if (!Number.isInteger(channelCount) || channelCount < 1) {
+    throw new Error(`channelCount must be a positive integer, got ${channelCount}`);
+  }
 
-  // KVS signaling channel — the runtime lazily calls GetIceServerConfig against
-  // this channel (per session) to obtain managed-TURN credentials (relay-only).
-  // SINGLE_MASTER is the only supported channel type.
-  const kvsChannel = new CfnSignalingChannel(stack, 'VoiceKitKvsChannel', {
-    name: channelName,
-    type: 'SINGLE_MASTER',
-  });
+  // KVS signaling-channel pool — both peers lazily call GetIceServerConfig
+  // against a randomly picked pool channel (per session) to obtain managed-TURN
+  // credentials (relay-only). SINGLE_MASTER is the only supported channel type.
+  const kvsChannels = Array.from(
+    { length: channelCount },
+    (_, i) =>
+      new CfnSignalingChannel(stack, `VoiceKitKvsChannel${i}`, {
+        name: `${channelPrefix}-${i}`,
+        type: 'SINGLE_MASTER',
+      }),
+  );
+  // One wildcard ARN covers the whole pool instead of `channelCount` ARNs. The
+  // trailing `/*` is the channel's creation-time suffix.
+  const kvsChannelPoolArn = `arn:aws:kinesisvideo:${stack.region}:${stack.account}:channel/${channelPrefix}-*/*`;
+  const kvsEnvironment = {
+    KVS_CHANNEL_PREFIX: channelPrefix,
+    KVS_CHANNEL_COUNT: String(channelCount),
+  };
 
   // AgentCore Runtime: CDK builds the ARM64 image from Dockerfile.voice -> ECR
   // and provisions the runtime on AgentCore's managed PUBLIC network — outbound
@@ -107,8 +136,8 @@ export function addVoiceRuntime(props: VoiceRuntimeProps) {
     lifecycleConfiguration: { maxLifetime: Duration.hours(1) },
     environmentVariables: {
       ENV: 'production',
-      // KVS signaling channel the runtime fetches ICE servers from (lazily).
-      KVS_CHANNEL_NAME: channelName,
+      // KVS channel pool the runtime fetches ICE servers from (lazily).
+      ...kvsEnvironment,
       // Secrets (OPENROUTER_API_KEY, INWORLD_API_KEY, TOGETHER_API_KEY,
       // AWS_BEDROCK_BASE_URL, ...) arrive via SSM paths, fetched at cold start
       // by voice_kit/config.py — never as plain-text values here.
@@ -137,18 +166,11 @@ export function addVoiceRuntime(props: VoiceRuntimeProps) {
   });
 
   // Runtime task-role grants (keyless):
-  //  - KVS signaling on the channel ARN: discover the endpoint + fetch ICE/TURN
-  //    creds (GetIceServerConfig) for relay-only WebRTC.
-  voiceRuntime.grant(
-    [
-      'kinesisvideo:GetSignalingChannelEndpoint',
-      'kinesisvideo:DescribeSignalingChannel',
-    ],
-    [kvsChannel.attrArn],
-  );
-  // GetIceServerConfig is issued against the channel's per-call signaling endpoint
-  // (kinesis-video-signaling); it authorizes on the channel ARN.
-  voiceRuntime.grant(['kinesisvideo:GetIceServerConfig'], [kvsChannel.attrArn]);
+  //  - KVS signaling on every pool channel: discover the endpoint + fetch
+  //    ICE/TURN creds (GetIceServerConfig) for relay-only WebRTC.
+  //    GetIceServerConfig is issued against the channel's per-call signaling
+  //    endpoint (kinesis-video-signaling); it authorizes on the channel ARN.
+  voiceRuntime.grant(KVS_ACTIONS, [kvsChannelPoolArn]);
 
   //  - Amazon Transcribe streaming for in-region STT (resource-less action).
   //  - Amazon Polly streaming synthesis for PollyTTS (resource-less; PollyTTS
@@ -219,27 +241,25 @@ export function addVoiceRuntime(props: VoiceRuntimeProps) {
   }
 
   // API-Lambda wiring: each invoker proxies signaling to the runtime
-  // (server-to-server, IAM/SigV4) and needs the runtime ARN + channel name.
+  // (server-to-server, IAM/SigV4) and needs the runtime ARN + channel pool.
   for (const fn of props.invokers) {
     voiceRuntime.grantInvoke(fn);
     fn.addEnvironment('VOICE_RUNTIME_ARN', voiceRuntime.agentRuntimeArn);
-    fn.addEnvironment('KVS_CHANNEL_NAME', channelName);
+    for (const [key, value] of Object.entries(kvsEnvironment)) {
+      fn.addEnvironment(key, value);
+    }
 
     // The API Lambda also fetches KVS managed-TURN ICE servers for the BROWSER
     // (returned by the /start endpoint). Relay-only WebRTC requires BOTH peers
     // to hold their own TURN allocation — without the browser's own ICE servers
     // it gathers only private host candidates and the runtime's relay
     // CHANNEL_BIND is rejected with "403 Forbidden IP" and ICE silently stalls.
-    // Same three KVS actions the runtime has.
+    // Same three KVS actions the runtime has, on the same pool.
     fn.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
-        actions: [
-          'kinesisvideo:GetSignalingChannelEndpoint',
-          'kinesisvideo:DescribeSignalingChannel',
-          'kinesisvideo:GetIceServerConfig',
-        ],
-        resources: [kvsChannel.attrArn],
+        actions: KVS_ACTIONS,
+        resources: [kvsChannelPoolArn],
       }),
     );
   }
@@ -248,5 +268,5 @@ export function addVoiceRuntime(props: VoiceRuntimeProps) {
     value: voiceRuntime.agentRuntimeArn,
   });
 
-  return { runtime: voiceRuntime, kvsChannel, channelName };
+  return { runtime: voiceRuntime, kvsChannels, channelPrefix, channelCount };
 }

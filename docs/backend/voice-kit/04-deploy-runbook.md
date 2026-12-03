@@ -33,7 +33,7 @@ Watch for the AgentCore runtime reaching **READY** in the console.
 
 ## 4. Post-deploy checklist
 
-1. `/start` returns `runtime_session_id` (40 chars) **and a non-empty `ice_servers`** — an empty list means the API role's KVS grants or `KVS_CHANNEL_NAME` are wrong (check API logs for the warning).
+1. `/start` returns `runtime_session_id` (40 chars) **and exactly one `ice_servers` entry** carrying all three of its URIs — an empty list means the API role's KVS grants or `KVS_CHANNEL_PREFIX` / `KVS_CHANNEL_COUNT` are wrong (check API logs for the warning), and more than one means the router stopped narrowing with `browser_ice_servers`. The probe below checks both. The pool itself: `aws kinesisvideo list-signaling-channels --channel-name-condition ComparisonOperator=BEGINS_WITH,ComparisonValue=<stackName>-signaling- --query 'length(ChannelInfoList)'` prints `128`, and the runtime and control-plane logs name a different channel (`Fetched N KVS ICE server(s) for channel …`) from session to session.
 2. Run the probe. It drives one `start` → `signal` → `end` round trip against the deployed function URL and gates on **≥1 `typ relay` candidate and 0 non-relay** in the answer, ICE `connected`, and one v1 data-channel event. Non-zero exit on any failure, so it gates a deploy directly.
 
    ```sh
@@ -53,7 +53,7 @@ Watch for the AgentCore runtime reaching **READY** in the console.
 ## 5. Rollback / teardown
 
 - Rollback: redeploy the previous branch/commit (image + infra roll together). The runtime is stateless between sessions — nothing to migrate.
-- Teardown: destroy the stack (`npx ampx sandbox delete` or pipeline teardown). The KVS channel deletes with it; ECR images may linger per your retention.
+- Teardown: destroy the stack (`npx ampx sandbox delete` or pipeline teardown). The KVS channel pool deletes with it; ECR images may linger per your retention.
 
 ## Symptom → cause table
 

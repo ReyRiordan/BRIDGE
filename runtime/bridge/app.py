@@ -26,6 +26,7 @@ import logging
 from voice_kit import (
     SessionContext,
     TranscriptMessage,
+    enable_logging,
     set_context_provider,
     set_processor_factory,
     set_session_end_hook,
@@ -197,6 +198,9 @@ async def on_session_end(session_id: str) -> None:
     logger.info("[%s] game session torn down", session_id)
 
 
+# Without it the kit's INFO lines (the KVS channel and TURN URI each session
+# used, the candidate histogram) are dropped in the container.
+enable_logging()
 set_context_provider(provide_context)
 set_transcript_handler(store_turn)
 set_processor_factory(build_game_processors)

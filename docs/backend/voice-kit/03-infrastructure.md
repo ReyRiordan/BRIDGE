@@ -1,6 +1,6 @@
 # Infrastructure
 
-Prose companion to `amplify/voice-runtime.ts` — the self-contained CDK module that provisions everything the voice pipeline needs: the KVS signaling channel, the AgentCore Runtime built from `runtime/Dockerfile.voice` (on AgentCore's managed **PUBLIC** network — no VPC or NAT gateway), all IAM grants, and API-Lambda wiring. Everything here validates **only at deploy time**.
+Prose companion to `amplify/voice-runtime.ts` — the self-contained CDK module that provisions everything the voice pipeline needs: the KVS signaling-channel pool, the AgentCore Runtime built from `runtime/Dockerfile.voice` (on AgentCore's managed **PUBLIC** network — no VPC or NAT gateway), all IAM grants, and API-Lambda wiring. Everything here validates **only at deploy time**.
 
 ## Wiring it up (worked example)
 
@@ -36,6 +36,10 @@ const { runtime } = addVoiceRuntime({
   // Only when the same context root feeds a SECOND image asset: subtract the
   // other image's tree so the two hashes stay independent.
   dockerExclude: ['api/'],
+  // The KVS pool: channel i is `${channelPrefix}-${i}`. Unique per account, so
+  // derive the prefix per backend. Defaults: 'VoiceKitSignalingChannel', 1.
+  channelPrefix: `${stack.stackName}-signaling`,
+  channelCount: 128,
   invokers: [apiLambda],
   environment: VOICE_CONFIG,
   // Keyless secrets: names + SSM path prefixes (set values with
@@ -67,9 +71,11 @@ The real-time WebRTC pipeline is the one workload that can't run on Lambda: stat
 
 The runtime uses `RuntimeNetworkConfiguration.usingPublicNetwork()` — AgentCore's default managed network. Outbound TCP/TLS (external AI providers, the KVS TURN endpoint, SSM) works directly; **don't rely on outbound UDP here** — a TURN allocation over UDP gets no reply from this network, which is why `TURN_TRANSPORT` defaults to `turns_tcp` (gotcha #37). There is **no inbound exposure** in either mode, because the only way to reach the container is IAM-authed `invoke_agent_runtime` through the AgentCore service endpoint. A customer VPC would buy nothing here and costs a NAT gateway (~$32/month + data processing) plus AZ-pinning constraints (AgentCore VPC mode supports only physical `use1-az1/az2/az4`, with per-account letter randomization). An earlier revision ran in-VPC; it was removed for exactly that cost.
 
-## KVS signaling channel
+## KVS signaling-channel pool
 
-One `CfnSignalingChannel`, type `SINGLE_MASTER` (the only supported type), with an **explicit name** — CFN exposes no name attribute and both the runtime and the API look the channel up by name (gotcha #12). The channel is used purely for `GetIceServerConfig` (managed TURN credentials); no KVS signaling websockets are involved — signaling rides the AgentCore invoke path.
+`channelCount` `CfnSignalingChannel`s (construct ids `VoiceKitKvsChannel<i>`), type `SINGLE_MASTER` (the only supported type), each with an **explicit name** `<channelPrefix>-<i>`: CFN exposes no name attribute and both the runtime and the API look a channel up by name (gotcha #12). BRIDGE provisions `KVS_CHANNEL_COUNT` = 128 (`amplify/constants.ts`, whose `kvsChannelName` is the naming rule) under the prefix `<stackName>-signaling`. The channels are used purely for `GetIceServerConfig` (managed TURN credentials); no KVS signaling websockets are involved — signaling rides the AgentCore invoke path.
+
+Why a pool: KVS fixes each channel at 50 concurrent TURN allocations and 5 TPS per API, so one channel carries ~7–25 sessions (gotcha #40). Every `fetch_ice_servers` call, browser side and runtime side alike, picks a channel uniformly at random (`voice_kit.kvs.pick_channel`). The two peers' allocations are independent, so they need not share a channel, and the random pick also spreads the per-channel TPS limits across the pool (~640 TPS per call at 128). A `ClientLimitExceededException` from any of the three calls is retried, 3 attempts in all, with jittered exponential backoff (base 0.2 s, cap 2 s), each on a fresh channel. An active channel costs about $0.03/month, and an account may hold 20,000.
 
 ## AgentCore Runtime
 
@@ -78,14 +84,14 @@ One `CfnSignalingChannel`, type `SINGLE_MASTER` (the only supported type), with 
 - Network: `RuntimeNetworkConfiguration.usingPublicNetwork()` (see the network section above).
 - Inbound auth: **IAM/SigV4** (no `authorizerConfiguration`) — keyless from the API host and required for `runtimeSessionId` affinity.
 - `lifecycleConfiguration.maxLifetime`: 1 hour — the backstop ceiling above the pipeline's own idle-timeout self-termination.
-- Environment: pipeline config (all strings) + `KVS_CHANNEL_NAME` + `SECRETS_FROM_SSM`/`SECRETS_SSM_PREFIXES`. **Never static AWS keys** (gotcha #1).
+- Environment: pipeline config (all strings) + `KVS_CHANNEL_PREFIX` / `KVS_CHANNEL_COUNT` + `SECRETS_FROM_SSM`/`SECRETS_SSM_PREFIXES`. **Never static AWS keys** (gotcha #1).
 
 ## Task-role grants (runtime), with reasons
 
 | Grant | Resource | Why |
 |---|---|---|
-| `kinesisvideo:GetSignalingChannelEndpoint`, `kinesisvideo:DescribeSignalingChannel` | channel ARN | Resolve the channel + its HTTPS signaling endpoint (per session, lazy) |
-| `kinesisvideo:GetIceServerConfig` | channel ARN | Fetch managed-TURN credentials; issued against the per-call signaling endpoint but authorizes on the channel ARN |
+| `kinesisvideo:GetSignalingChannelEndpoint`, `kinesisvideo:DescribeSignalingChannel` | pool wildcard `arn:aws:kinesisvideo:<region>:<account>:channel/<prefix>-*/*` | Resolve a channel + its HTTPS signaling endpoint (per session, lazy). One wildcard statement instead of 128 ARNs |
+| `kinesisvideo:GetIceServerConfig` | same wildcard | Fetch managed-TURN credentials; issued against the per-call signaling endpoint but authorizes on the channel ARN |
 | `transcribe:StartStreamTranscription` | `*` (resource-less action) | AmazonTranscribeSTT streaming |
 | `polly:StartSpeechSynthesisStream` | `*` | PollyTTS generative streaming — NOT `SynthesizeSpeech` (gotcha #2) |
 | `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` | account inference profiles + `foundation-model/*` in any region | bedrock-runtime chat-completions (deployed) via SigV4 when `LLM_PROVIDER=bedrock`. Cross-region profiles (`us.…`) route to the model in any profile region, hence the region wildcard |
@@ -98,8 +104,8 @@ One `CfnSignalingChannel`, type `SINGLE_MASTER` (the only supported type), with 
 | Item | Why |
 |---|---|
 | `runtime.grantInvoke(fn)` | `bedrock-agentcore:InvokeAgentRuntime` for the `/signal` proxy |
-| env `VOICE_RUNTIME_ARN`, `KVS_CHANNEL_NAME` | Consumed by `voice_kit` control-plane settings |
-| The same three `kinesisvideo:*` actions on the channel ARN | `/start` fetches the **browser's** own TURN allocation — relay-only WebRTC needs both peers to hold one (gotcha #9) |
+| env `VOICE_RUNTIME_ARN`, `KVS_CHANNEL_PREFIX`, `KVS_CHANNEL_COUNT` | Consumed by `voice_kit` control-plane settings |
+| The same three `kinesisvideo:*` actions on the pool wildcard ARN | `/start` fetches the **browser's** own TURN allocation — relay-only WebRTC needs both peers to hold one (gotcha #9). It returns only the first KVS server, with all three of its URIs (`browser_ice_servers`): Chrome allocates once per URI, so every server would cost up to 6 of a channel's 50 |
 
 ## Cost & scale notes
 
