@@ -144,7 +144,7 @@ BRIDGE is sized for **~300 simultaneous sessions**: one class.
 
 **Load model (worst case).** The whole class presses Start within 1–2 minutes and plays the 5-minute case at the same time. Each session makes roughly one student turn every ~15 s, so steady state is about **20 turns/s**. A start-up spike of 300 starts in ~10 s (30 starts/s) is sized too. Spreading the peak or running cohorts in waves would allow lower limits, but would leave that burst unsized.
 
-**Account quotas** (us-east-1, account 893361712219). Raises were requested on estimates, ahead of measurement. The Bedrock figure gets refined once a 25-session load test measures real tokens per turn, from the runtime's `[usage]` log lines. Every LLM call carries an output-token cap (`LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS`), because Bedrock reserves the cap against TPM at request start (`voice-kit/05-gotchas.md` #41). Throttles on the turn path are retried (`voice-kit/02-configuration.md#retries`).
+**Account quotas** (us-east-1, account 893361712219). Raises were requested on estimates, ahead of measurement. The 25-session load test then measured a peak of ~237k tokens/min, which projects to ~4.3M at 300 sessions with 1.5× headroom: inside the 15M requested (see [Load test](#load-test)). Every LLM call carries an output-token cap (`LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS`), because Bedrock reserves the cap against TPM at request start (`voice-kit/05-gotchas.md` #41). Throttles on the turn path are retried (`voice-kit/02-configuration.md#retries`).
 
 | Quota | Service / code | Default | Requested | Why |
 |---|---|---|---|---|
@@ -223,15 +223,24 @@ aws ec2 run-instances --image-id "$AMI" --instance-type c7i.4xlarge --count 1 \
   --iam-instance-profile Name=BridgeLoadTestSSM \
   --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=bridge-loadtest}]' \
   --query 'Instances[0].InstanceId' --output text
-aws ssm start-session --target <instance-id>       # needs the Session Manager plugin
+# Pass this as --user-data file://setup.sh to the run-instances above; /opt/setup-done marks it finished
+#   #!/bin/bash
+#   set -ex
+#   dnf install -y git python3.11 python3.11-pip
+#   git clone https://github.com/ReyRiordan/BRIDGE.git /opt/BRIDGE
+#   python3.11 -m venv /opt/BRIDGE/.venv
+#   /opt/BRIDGE/.venv/bin/pip install aiortc aiohttp "numpy<2" boto3
+#   touch /opt/setup-done
 
-# On the instance
-sudo dnf install -y git python3.11 python3.11-pip
-git clone https://github.com/ReyRiordan/BRIDGE.git && cd BRIDGE
-python3.11 -m venv .venv && .venv/bin/pip install aiortc aiohttp "numpy<2" boto3
-ulimit -n 65536
-.venv/bin/python scripts/load_test.py run --api-base <function URL> --sessions 25 --ramp-seconds 10
-.venv/bin/python scripts/load_test.py summary loadtest-results/<run>   # copy the summary out
+# Run a stage without an interactive shell (no Session Manager plugin needed), then poll
+cat > n25.json <<EOF
+{"commands":["cd /opt/BRIDGE && ulimit -n 65536 && .venv/bin/python scripts/load_test.py run --api-base <function URL> --sessions 25 --ramp-seconds 10 --out /opt/results/n25 2>&1 | tail -40"],"executionTimeout":["1200"]}
+EOF
+CMD=$(aws ssm send-command --instance-ids <instance-id> --document-name AWS-RunShellScript \
+  --parameters file://n25.json --query Command.CommandId --output text)
+aws ssm get-command-invocation --command-id $CMD --instance-id <instance-id> \
+  --query '[Status,StandardOutputContent]' --output text      # until Status is Success
+# The CSVs come back the same way: a command running `gzip -c /opt/results/n25/turns.csv | base64 -w0`
 
 # Afterwards, from the laptop
 aws ec2 terminate-instances --instance-ids <instance-id>
@@ -279,8 +288,10 @@ filter @message like /\[retry\]/
 | parse @message "[retry] * attempt */*:" as label, attempt, attempts
 | stats count() by label, attempt
 
-# Unabsorbed throttles: throttle text outside a [retry] line is a call whose retries ran out
-filter @message like /(?i)(throttl|429|too many requests)/ and @message not like /\[retry\]/
+# Unabsorbed throttles: throttle text outside a [retry] line is a call whose retries ran out.
+# (Bedrock prints "status 429", Inworld "Too Many Requests", Transcribe a Throttling/LimitExceeded
+#  exception. A bare 429 would match millisecond timestamps and session UUIDs.)
+filter @message like /(?i)(throttl|too many requests|limitexceeded|status 429|http 429)/ and @message not like /\[retry\]/
 | fields @timestamp, @message | sort @timestamp | limit 50
 
 # KVS throttles (API Lambda log group: /aws/lambda/amplify-d8vcc5ya6qjw1-main-branc-BridgeApi*)
@@ -297,11 +308,20 @@ filter @message like /ClientLimitExceeded/
 | Stage | Date | Sessions OK | ICE fail | Non-2xx | Reply p50 / p95 / max | Text p50 / p95 | Unabsorbed throttles | Peak tokens/min | p99 completion (patient / referee) |
 |---|---|---|---|---|---|---|---|---|---|
 | Baseline (1) | 2026-12-03 | 1/1 (`game_over` success, 5 turns) | 0 | 0 | 4.93 / 6.23 / 6.34 s | 4.39 / 5.71 s | 0 | ~9.3k | 122 / 133 |
-| 25 | | | | | | | | | |
+| 25 | 2026-12-03 | 25/25 (20 success, 5 time limit) | 0 | 0 | 5.11 / 10.03 / 12.21 s | 4.23 / 5.48 s | 0 (0 `[retry]` lines) | ~237k | 164 / 173 |
 | 100 | | | | | | | | | |
 | 300 | | | | | | | | | |
 
-The baseline ran from a laptop: one session on `scenario_1`, connected in 6.7 s; the token figures are one game's worth (6 patient and 7 referee calls), so the caps wait for the 25 stage. Chrome relay allocations per browser session: not yet counted.
+The baseline ran from a laptop: one session on `scenario_1`, connected in 6.7 s; the token figures are one game's worth (6 patient and 7 referee calls), so the caps wait for the 25 stage.
+
+The 25 stage ran from a c7i.4xlarge (16 processes) with a 10 s ramp. Bars met: 0 ICE failures, 0 non-2xx, no throttles, no `ClientLimitExceeded`. Its numbers:
+
+- **Token caps.** Completion tokens include reasoning: completion minus reasoning was ≥ 9 on every call, and reasoning p99 was 126 (patient) and 158 (referee). The caps were therefore set to 2× p99, `LLM_MAX_TOKENS` = 330 and `REFEREE_MAX_TOKENS` = 350, against measured maxima of 168 and 186.
+- **Bedrock.** The peak of ~237k tokens/min projects to ~4.3M at 300 sessions with 1.5× headroom, inside the 15M requested, so the request stands.
+- **Reply latency and TTS.** Reply p95 (10.0 s) sits ~4.5 s above text p95 (5.5 s). The gap is TTS: Inworld p50 0.59 s but p95 5.46 s, and no Inworld 429s. That is queueing behind On-Demand's 5 concurrent generations, which the Builder plan (50) is for.
+- **Connect time.** Sessions that landed on a warm AgentCore container connected in 4–7 s. The 15 that needed a cold container took 15–26 s, because `/signal` waits for the container to start (API Lambda `/signal` max 21.5 s against its 30 s timeout).
+
+**Chrome relay allocations per browser session: 6 while connecting, 3 once connected** (measured in Chromium on the SPA, 2026-12-03). The SPA's peer connection uses the default `bundlePolicy: 'balanced'`, so Chrome gathers separately for the audio and the data-channel m-line, each taking 1 UDP and 2 TLS allocations on the one `/start` server. After the answer bundles both m-lines onto the audio transport, `getStats` shows 3 local relay candidates. That is above the ≤ 3 the 128-channel pool assumes, so it must be resolved before the 300 stage: raise `KVS_CHANNEL_COUNT`, or set `bundlePolicy: 'max-bundle'` in `web/src/voice/webrtc.service.ts` (one gathering, 3 allocations).
 
 ## Cost
 
