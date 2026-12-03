@@ -1,6 +1,7 @@
 /**
- * Three seams: `iceTransportPolicy` (relay-only is the default and the deployed
- * reality; local dev is the single caller that opts out), the data channel that
+ * Three seams: the peer-connection config (`iceTransportPolicy`: relay-only is
+ * the default and the deployed reality, local dev the single caller that opts
+ * out; `bundlePolicy: 'max-bundle'`), the data channel that
  * carries the v1 game events, and the gathering-stall timeout.
  *
  * A stubbed RTCPeerConnection records the config so the assertion is on what
@@ -104,6 +105,13 @@ test('defaults to relay-only', async () => {
   await webrtcService.initializeConnection('s', 'r', TURN)
 
   expect(configs[0].iceTransportPolicy).toBe('relay')
+})
+
+test('bundles audio and data channel on one transport', async () => {
+  await webrtcService.initializeConnection('s', 'r', TURN)
+
+  // 'balanced' would gather per m-line: twice the TURN allocations.
+  expect(configs[0].bundlePolicy).toBe('max-bundle')
 })
 
 test('relayOnly=false opens ICE to all candidates (local dev only)', async () => {

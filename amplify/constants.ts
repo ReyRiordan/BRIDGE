@@ -69,9 +69,11 @@ export const VOICE_CONFIG: Record<string, string> = {
   // Bedrock reserves input + max output tokens against the TPM quota when a
   // request starts, so an uncapped call reserves the model's default maximum
   // and silently shrinks how many calls the quota admits (voice-kit gotcha
-  // #41). A cap below the reasoning budget truncates the reply to empty, so it
-  // is 2x the measured p99 completion tokens (164 at 25 sessions, max 168).
-  LLM_MAX_TOKENS: '330',
+  // #41). A cap below the reasoning budget truncates the reply to empty (a
+  // silent patient), so it sits ~6x over the largest completion measured at 25
+  // sessions (168, p99 164): far above any reasoning spike, while the extra
+  // reservation stays ~1M tokens/min at 300 sessions, well inside the quota.
+  LLM_MAX_TOKENS: '1024',
   // Public regional endpoint, not a secret — a plain env var rather than an SSM
   // entry. Unset, BedrockChat builds the request URL `None/chat/completions`.
   // The region must match the deploy region, and the signing service must
@@ -127,9 +129,9 @@ export const VOICE_CONFIG: Record<string, string> = {
   REFEREE_MODEL: 'us.openai.gpt-6-luna',
   REFEREE_REASONING: 'low',
   // Same TPM-reservation reason as LLM_MAX_TOKENS; the referee's JSON verdict
-  // is short, but `low` reasoning still counts against the cap: 2x the
-  // measured p99 completion tokens (173 at 25 sessions, max 186).
-  REFEREE_MAX_TOKENS: '350',
+  // is short, but `low` reasoning still counts against the cap. Same sizing:
+  // ~5x the largest completion measured at 25 sessions (186, p99 173).
+  REFEREE_MAX_TOKENS: '1024',
   // The referee is on the serial critical path of every turn, so it fails open
   // rather than making the student wait.
   REFEREE_TIMEOUT_SECONDS: '7',
