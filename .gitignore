@@ -22,3 +22,6 @@ web/public/amplify_outputs.json
 
 # Local session records (BRIDGE_LOCAL file store).
 .local-data/
+
+# Load-test results (scripts/load_test.py run).
+loadtest-results/

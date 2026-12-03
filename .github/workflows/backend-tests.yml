@@ -9,6 +9,11 @@ on:
       - 'resources/**'
       - 'scripts/gen_event_types.py'
       - 'scripts/visuals/**'
+      - 'scripts/load_test.py'
+      - 'scripts/local_voice_smoke.py'
+      - 'scripts/cloud_voice_probe.py'
+      - 'scripts/loadtest_audio/**'
+      - 'scripts/tests/**'
       - 'pytest.ini'
       - '.github/workflows/backend-tests.yml'
   pull_request:
@@ -19,6 +24,11 @@ on:
       - 'resources/**'
       - 'scripts/gen_event_types.py'
       - 'scripts/visuals/**'
+      - 'scripts/load_test.py'
+      - 'scripts/local_voice_smoke.py'
+      - 'scripts/cloud_voice_probe.py'
+      - 'scripts/loadtest_audio/**'
+      - 'scripts/tests/**'
       - 'pytest.ini'
       - '.github/workflows/backend-tests.yml'
 
@@ -38,10 +48,10 @@ jobs:
         run: pip install "$(grep -E '^ruff==' api/requirements.txt)"
 
       - name: Ruff lint
-        run: ruff check api runtime scripts/visuals
+        run: ruff check api runtime scripts
 
       - name: Ruff format check
-        run: ruff format --check api runtime scripts/visuals
+        run: ruff format --check api runtime scripts
 
   test:
     runs-on: ubuntu-latest
@@ -77,7 +87,8 @@ jobs:
 
       - name: Run tests
         # Bare pytest, same as local: the root pytest.ini puts runtime/ on the
-        # path and collects api/tests + runtime/tests in one combined run.
+        # path and collects api/tests + runtime/tests + scripts/tests in one
+        # combined run.
         run: pytest
 
       - name: Event contract freshness
