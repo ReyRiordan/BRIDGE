@@ -64,7 +64,7 @@ app.include_router(create_voice_router(
 register_exception_handlers(app)                       # 502s with CORS headers (gotcha #22)
 ```
 
-Env needed here: `VOICE_RUNTIME_ARN`, `KVS_CHANNEL_NAME`, `AWS_REGION` (infra injects the first two).
+Env needed here: `VOICE_RUNTIME_ARN`, `KVS_CHANNEL_PREFIX`, `KVS_CHANNEL_COUNT`, `AWS_REGION` (infra injects the first three). `/start` returns one KVS ICE server, with all of its URIs, from a randomly picked pool channel.
 
 ## Step 2 — runtime (AgentCore container)
 

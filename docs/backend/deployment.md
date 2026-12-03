@@ -114,7 +114,7 @@ Order matters at steps 5 → 6 → 7.
 2. **Sandbox** — `npx ampx sandbox --profile compass-test`. Confirm the AgentCore runtime reaches **READY**.
 3. **Secrets** — `ampx sandbox secret set` ×3 (above). The command prompts on a TTY and rejects an empty value, so in a non-interactive shell pipe the value in instead: `printf '%s' "$KEY" | npx ampx sandbox secret set NAME --profile compass-test`.
 4. **Verify** —
-   - `aws lambda get-function-configuration` shows `VOICE_RUNTIME_ARN` + `KVS_CHANNEL_NAME`.
+   - `aws lambda get-function-configuration` shows `VOICE_RUNTIME_ARN`, `KVS_CHANNEL_PREFIX` and `KVS_CHANNEL_COUNT` (`128`).
    - `curl <fnUrl>/health` returns `{"status":"ok","scenario_loaded":true}` (this is the proof that `resources/` really is in the image).
    - `aws ssm describe-parameters` lists the three keys and `BRIDGE_ADMIN_PASSWORD` under the first `SECRETS_SSM_PREFIXES` path.
    - `curl -s -o /dev/null -w '%{http_code}' $API/admin/sessions` answers `401`, and the password signs in at `/#/results`.
@@ -167,7 +167,7 @@ aws service-quotas list-requested-service-quota-change-history --region us-east-
   --query "RequestedQuotas[].[ServiceCode,QuotaCode,DesiredValue,Status]" --output table
 ```
 
-**Fixed limits.** AWS will not raise the per-signaling-channel KVS limits: 50 concurrent TURN allocations (`L-AB63770C`) and 5 TPS on each of `DescribeSignalingChannel`, `GetSignalingChannelEndpoint` and `GetIceServerConfig`. With a single channel they cap the stack far below 300. The arithmetic is in gotcha #40 of [`voice-kit/05-gotchas.md`](voice-kit/05-gotchas.md).
+**Fixed limits.** AWS will not raise the per-signaling-channel KVS limits: 50 concurrent TURN allocations (`L-AB63770C`) and 5 TPS on each of `DescribeSignalingChannel`, `GetSignalingChannelEndpoint` and `GetIceServerConfig`. A single channel would cap the stack far below 300, so the stack provisions a pool of `KVS_CHANNEL_COUNT` = 128 channels and every ICE fetch picks one at random ([`voice-kit/03-infrastructure.md`](voice-kit/03-infrastructure.md#kvs-signaling-channel-pool)). The arithmetic is in gotcha #40 of [`voice-kit/05-gotchas.md`](voice-kit/05-gotchas.md).
 
 **TTS: Inworld TTS-2 Flash, on the Builder plan for the class month.** Inworld limits concurrent generations by plan, not characters:
 
@@ -188,7 +188,7 @@ No always-on network cost: the runtime uses AgentCore's managed PUBLIC network, 
 ## Gotchas
 
 - `ampx pipeline-deploy` needs `CI=1` and an app + branch that already exist.
-- **Name every per-account resource off the backend identifier.** Both the KVS channel and the AgentCore runtime are unique per account, and sandbox + branch stacks coexist, so the kit's shared defaults (`VoiceKitSignalingChannel`, `VoiceRuntime`) make the second deploy fail with `AlreadyExists`. `voiceRuntimeName()` in `constants.ts` also sanitizes: AgentCore accepts only `[a-zA-Z][a-zA-Z0-9_]{0,47}`, so hyphenated stack names cannot be passed through.
+- **Name every per-account resource off the backend identifier.** Both the KVS channel names and the AgentCore runtime are unique per account, and sandbox + branch stacks coexist, so the kit's shared defaults (`VoiceKitSignalingChannel`, `VoiceRuntime`) make the second deploy fail with `AlreadyExists`. The channel pool's prefix is `<stackName>-signaling`. `voiceRuntimeName()` in `constants.ts` also sanitizes: AgentCore accepts only `[a-zA-Z][a-zA-Z0-9_]{0,47}`, so hyphenated stack names cannot be passed through.
 - A stack left in `ROLLBACK_COMPLETE` cannot be updated — delete it before redeploying.
 - **Never `.dockerignore` a tree an image COPYs.** CDK merges the context root's `.dockerignore` with the per-asset `exclude` prop, stages the tree, and derives the asset hash from the *staged copy*. An ignored tree therefore freezes the hash and the deploy ships **stale code with no error** — the worst failure mode here, because nothing fails. `api/` is subtracted from the voice asset only, via `VOICE_IMAGE_EXCLUDE`, never in `.dockerignore`.
 - **Keep CDK's own output out of the asset source.** Both image assets are rooted at the repo while CDK stages into `.amplify/artifacts/cdk.out/` *inside* that root, so staging copies its output into itself until `ENAMETOOLONG`. `.dockerignore` needs `.amplify/` and `cdk.out/` — and note `amplify/` does **not** match `.amplify/`.
