@@ -13,7 +13,7 @@ Everything server-side in the BRIDGE rewrite: the control-plane Lambda, the voic
 | `resources/` | `scenarios/<id>/{scenario.json, patient.txt, patient.json}` — one folder per scenario, the folder names being the allow-list — plus the shared `referee.txt`. COPYed to `/app/resources` in **both** images. | Both |
 | `docs/scenarios/` | Authored source content for each scenario (intro, point bar, action table with scene changes): the source of truth that `resources/` configs, patient personas and the visual shot lists are transcribed from. Not shipped. | — |
 | `runtime/evals/` | Manual, network-hitting prompt evals (referee eval + patient probe). Never run by CI; still linted. See `prompts.md`. | Local |
-| `scripts/` | `gen_event_types.py` (event-contract codegen), `local_voice_smoke.py` (local-mode WebRTC smoke), `cloud_voice_probe.py` (the deployed-stack counterpart, and the post-deploy gate). `visuals/`: the scene-art pipeline — Nano Banana generation, clean-plate layer extraction, masters in S3, web-asset export (see `visual-pipeline.md`). | Local / CI |
+| `scripts/` | `gen_event_types.py` (event-contract codegen), `local_voice_smoke.py` (local-mode WebRTC smoke), `cloud_voice_probe.py` (the deployed-stack counterpart, and the post-deploy gate), `load_test.py` (the headless N-session voice load generator, its recorded student lines under `loadtest_audio/`, and the `loadtest` record purge; see `deployment.md#load-test`), with their unit tests in `tests/`. `visuals/`: the scene-art pipeline — Nano Banana generation, clean-plate layer extraction, masters in S3, web-asset export (see `visual-pipeline.md`). | Local / CI |
 
 ## Doc map
 
@@ -21,7 +21,7 @@ Everything server-side in the BRIDGE rewrite: the control-plane Lambda, the voic
 |---|---|
 | `local-dev.md` | `BRIDGE_LOCAL=1`: the one-machine dev loop, what the flag changes, the Tier-1 smoke |
 | `prompts.md` | The referee + patient prompts, what the model is (and is not) shown, the manual evals |
-| `deployment.md` | Environment topology, secrets, the deploy runbook, capacity (load model, quotas, TTS plan), cost |
+| `deployment.md` | Environment topology, secrets, the deploy runbook, capacity (load model, quotas, TTS plan, the staged load test), cost |
 | `visual-pipeline.md` | The scene-art tooling (`scripts/visuals/`): shot lists, generation, extraction, the masters bucket + manifest, export, costs |
 | `voice-kit/00-architecture.md` | Topology, the pipeline chain, the two session ids, extension points |
 | `voice-kit/01-integration-guide.md` | How the halves wire together; the verification gates |
@@ -189,15 +189,17 @@ npm run dev                                    # SPA :5173 + API :8000 + runtime
 # for the other direction either: run it after every backend deploy.
 python scripts/cloud_voice_probe.py
 python scripts/cloud_voice_probe.py --turn     # + one scored turn (referee + patient LLM)
+python scripts/load_test.py run --sessions 1   # load generator baseline (stages: deployment.md)
+python scripts/load_test.py purge              # delete its netid=loadtest records
 
-# One combined run, same as CI: the root pytest.ini puts runtime/ on the path
-# and collects api/tests + runtime/tests (the kit is installed editable, so
+# One combined run, same as CI: the root pytest.ini puts runtime/ and scripts/
+# on the path and collects api/tests + runtime/tests + scripts/tests (the kit is installed editable, so
 # nothing can import a stale copy). Engine tests build sessions from
 # runtime/tests/engine_scenarios.py (real scenarios, start pinned at 5), so
 # retuning a scenario's point_bar only touches test_config.py's content pin.
 python -m pytest
-ruff check api runtime                         # lint (config: root ruff.toml)
-ruff format --check api runtime                # format
+ruff check api runtime scripts                 # lint (config: root ruff.toml)
+ruff format --check api runtime scripts        # format
 python -m compileall runtime/voice_kit runtime/bridge api
 
 # The scene-art tooling (its own venv; see visual-pipeline.md)
