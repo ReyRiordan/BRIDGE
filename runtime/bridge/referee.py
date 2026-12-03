@@ -165,12 +165,16 @@ def build_referee_llm(timeout_seconds: float):
             reasoning_effort=config.REFEREE_REASONING,
             timeout_seconds=timeout_seconds,
             require_parameters=True,
+            max_tokens=config.REFEREE_MAX_TOKENS or None,
+            label="referee",
         )
     return get_llm_model(
         provider=config.REFEREE_PROVIDER,
         model=config.REFEREE_MODEL,
         reasoning_effort=config.REFEREE_REASONING,
         timeout_seconds=timeout_seconds,
+        max_tokens=config.REFEREE_MAX_TOKENS or None,
+        label="referee",
     )
 
 

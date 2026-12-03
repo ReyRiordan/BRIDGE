@@ -125,6 +125,7 @@ def build_processors(
             model=settings.llm_model,
             reasoning_effort=settings.llm_reasoning,
             providers=settings.llm_providers,
+            max_tokens=settings.llm_max_tokens,
             initial_history=initial_history,
         ),
         TTSProcessor(voice=voice),

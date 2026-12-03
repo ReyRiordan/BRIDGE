@@ -9,6 +9,12 @@ Two providers behind one ``BaseLLM.chat`` interface:
   Bedrock ``/chat/completions`` endpoint (``bedrock-mantle`` or
   ``bedrock-runtime``); keyless (execution role).
   Provider-routing preferences are silently ignored here.
+
+Both send an optional output-token cap, log one ``[usage]`` line per call, and
+retry throttling / transient 5xx / connection errors with jittered backoff
+(``voice_kit.retry``). Bedrock reserves input + max output tokens against the
+TPM quota when a request starts, so an uncapped request reserves the model's
+default maximum: deployed config always sets a cap.
 """
 
 import json
@@ -23,6 +29,7 @@ from botocore.session import get_session
 
 from ..config import ReasoningEffort, settings
 from ..errors import UpstreamServiceError
+from ..retry import retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +61,38 @@ async def _raise_for_upstream_error(
         message=f"The AI service returned an error (HTTP {response.status}).",
         details={"provider": provider, "status": response.status, "body": body[:2000]},
         upstream_status=response.status,
+    )
+
+
+# Upstream statuses worth another attempt: throttling and transient 5xx. Any
+# other 4xx (bad request, auth, unknown model) is deterministic and fails fast.
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _is_retryable_chat_error(exc: BaseException) -> bool:
+    if isinstance(exc, UpstreamServiceError):
+        return exc.upstream_status in _RETRYABLE_STATUSES
+    return isinstance(exc, aiohttp.ClientConnectionError)
+
+
+def _log_usage(data: Dict, label: str, model: str) -> None:
+    """One INFO line per call from the response's ``usage`` object.
+
+    A log line rather than a metric on purpose: CloudWatch Logs Insights is
+    what sizes the Bedrock TPM quota from these. Missing fields log as ``na``.
+    """
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        usage = {}
+    details = usage.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    logger.info(
+        "[usage] label=%s model=%s prompt=%s completion=%s reasoning=%s",
+        label,
+        model,
+        usage.get("prompt_tokens", "na"),
+        usage.get("completion_tokens", "na"),
+        "na" if reasoning is None else reasoning,
     )
 
 
@@ -133,6 +172,8 @@ class OpenRouterChat(BaseLLM):
         timeout_seconds: int = 120,
         providers: Optional[List[str]] = None,
         require_parameters: bool = False,
+        max_tokens: Optional[int] = None,
+        label: str = "llm",
     ):
         self.api_key = api_key
         self.url = f"{base_url}/chat/completions"
@@ -144,6 +185,10 @@ class OpenRouterChat(BaseLLM):
         # not support response_format would 400 the request. require_parameters
         # restricts routing to backends supporting every parameter we send.
         self.require_parameters = require_parameters
+        # Output-token cap, sent as max_tokens for parity with Bedrock's cap.
+        # None or 0 sends no cap.
+        self.max_tokens = max_tokens
+        self.label = label
 
     async def chat(
         self,
@@ -172,6 +217,9 @@ class OpenRouterChat(BaseLLM):
             "messages": [],
         }
 
+        if self.max_tokens:
+            payload["max_tokens"] = self.max_tokens
+
         if response_format:
             payload["response_format"] = response_format
 
@@ -193,13 +241,19 @@ class OpenRouterChat(BaseLLM):
             "Content-Type": "application/json",
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                self.url, json=payload, headers=headers, timeout=self.timeout
-            ) as response:
-                await _raise_for_upstream_error(response, "OpenRouter")
-                data = await response.json()
-                return _extract_chat_content(data, "OpenRouter")
+        async def post() -> Dict:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    self.url, json=payload, headers=headers, timeout=self.timeout
+                ) as response:
+                    await _raise_for_upstream_error(response, "OpenRouter")
+                    return await response.json()
+
+        data = await retry_async(
+            post, retryable=_is_retryable_chat_error, label=f"openrouter-{self.label}"
+        )
+        _log_usage(data, self.label, self.model)
+        return _extract_chat_content(data, "OpenRouter")
 
 
 class _BedrockSigV4Mixin:
@@ -264,11 +318,18 @@ class BedrockChat(_BedrockSigV4Mixin, BaseLLM):
         reasoning_effort: ReasoningEffort = "none",
         timeout_seconds: int = 120,
         sigv4_service: str = "bedrock-mantle",
+        max_tokens: Optional[int] = None,
+        label: str = "llm",
     ):
         self.url = f"{base_url}/chat/completions"
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+        # Output-token cap (reasoning tokens included), sent as
+        # max_completion_tokens. None or 0 sends no cap — and then Bedrock
+        # reserves the model's default maximum against the TPM quota.
+        self.max_tokens = max_tokens
+        self.label = label
         self._init_signing(region, sigv4_service)
 
     async def chat(
@@ -306,6 +367,9 @@ class BedrockChat(_BedrockSigV4Mixin, BaseLLM):
             "messages": [],
         }
 
+        if self.max_tokens:
+            payload["max_completion_tokens"] = self.max_tokens
+
         if system_prompt:
             payload["messages"].append({"role": "system", "content": system_prompt})
 
@@ -315,15 +379,22 @@ class BedrockChat(_BedrockSigV4Mixin, BaseLLM):
         # re-serializing (json=payload) would change spacing/ordering and invalidate
         # the signature (403 InvalidSignature). So data=body, not json=.
         body = json.dumps(payload).encode("utf-8")
-        headers = self._sign(self.url, body)
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                self.url, data=body, headers=headers, timeout=self.timeout
-            ) as response:
-                await _raise_for_upstream_error(response, "Bedrock")
-                data = await response.json()
-                return _extract_chat_content(data, "Bedrock")
+        async def post() -> Dict:
+            # Signed per attempt: a retry carries a fresh X-Amz-Date.
+            headers = self._sign(self.url, body)
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    self.url, data=body, headers=headers, timeout=self.timeout
+                ) as response:
+                    await _raise_for_upstream_error(response, "Bedrock")
+                    return await response.json()
+
+        data = await retry_async(
+            post, retryable=_is_retryable_chat_error, label=f"bedrock-{self.label}"
+        )
+        _log_usage(data, self.label, self.model)
+        return _extract_chat_content(data, "Bedrock")
 
 
 def get_llm_model(
@@ -332,6 +403,8 @@ def get_llm_model(
     reasoning_effort: ReasoningEffort = "none",
     timeout_seconds: int = 120,
     providers: Optional[List[str]] = None,
+    max_tokens: Optional[int] = None,
+    label: str = "llm",
 ) -> BaseLLM:
     """
     Factory that returns the appropriate LLM provider instance.
@@ -342,6 +415,8 @@ def get_llm_model(
         reasoning_effort: Reasoning effort level passed through to the provider
         timeout_seconds: Request timeout in seconds
         providers: OpenRouter-specific provider routing list (ignored by BedrockChat)
+        max_tokens: Output-token cap; None or 0 sends none
+        label: Caller name for the ``[usage]`` log line (e.g. "patient")
 
     Returns:
         BaseLLM: Configured provider instance
@@ -357,6 +432,8 @@ def get_llm_model(
             reasoning_effort=reasoning_effort,
             timeout_seconds=timeout_seconds,
             providers=providers,
+            max_tokens=max_tokens,
+            label=label,
         )
     elif provider == "bedrock":
         return BedrockChat(
@@ -366,6 +443,8 @@ def get_llm_model(
             model=model,
             reasoning_effort=reasoning_effort,
             timeout_seconds=timeout_seconds,
+            max_tokens=max_tokens,
+            label=label,
         )
     else:
         raise ValueError(

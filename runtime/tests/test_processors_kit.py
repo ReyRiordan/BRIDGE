@@ -76,6 +76,23 @@ def an_llm_processor(**overrides) -> LLMProcessor:
     return LLMProcessor(**kwargs)
 
 
+def test_llm_processor_builds_the_patient_llm_with_its_cap(captured, monkeypatch):
+    built = []
+    llm = StubLLM()
+
+    def factory(**kwargs):
+        built.append(kwargs)
+        return llm
+
+    monkeypatch.setattr(processors_module, "get_llm_model", factory)
+    processor = an_llm_processor(max_tokens=4096)
+
+    asyncio.run(processor.process_frame(user_frame(), None))
+
+    assert built[0]["max_tokens"] == 4096
+    assert built[0]["label"] == "patient"
+
+
 def test_gated_turn_skips_the_llm_but_still_forwards_the_user_frame(captured, stub_llm):
     processor = an_llm_processor(turn_gate=lambda: False)
     frame = user_frame()

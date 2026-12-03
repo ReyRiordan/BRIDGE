@@ -44,6 +44,10 @@ SESSION_ID_SEPARATOR = "--"
 REFEREE_PROVIDER = os.environ.get("REFEREE_PROVIDER", "openrouter")
 REFEREE_MODEL = os.environ.get("REFEREE_MODEL", "anthropic/claude-haiku-4.5")
 REFEREE_REASONING = os.environ.get("REFEREE_REASONING", "none")
+# Output-token cap for the referee call, reasoning included; 0 (the default)
+# sends none. Mirrors LLM_MAX_TOKENS. On Bedrock an uncapped call reserves the
+# model's maximum output against the TPM quota, so deployed config sets one.
+REFEREE_MAX_TOKENS = int(os.environ.get("REFEREE_MAX_TOKENS") or "0")
 
 # The referee sits on the serial critical path (STT -> referee -> patient -> TTS),
 # so it fails open rather than making the student wait.
