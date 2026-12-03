@@ -188,6 +188,7 @@ npm run dev                                    # SPA :5173 + API :8000 + runtime
 # The deployed stack — real KVS TURN, real AgentCore session. Never a substitute
 # for the other direction either: run it after every backend deploy.
 python scripts/cloud_voice_probe.py
+python scripts/cloud_voice_probe.py --turn     # + one scored turn (referee + patient LLM)
 
 # One combined run, same as CI: the root pytest.ini puts runtime/ on the path
 # and collects api/tests + runtime/tests (the kit is installed editable, so

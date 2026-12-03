@@ -12,6 +12,8 @@ runtime's answer.
 
     python scripts/cloud_voice_probe.py                       # amplify_outputs.json
     python scripts/cloud_voice_probe.py --api-base https://...lambda-url...aws/
+    python scripts/cloud_voice_probe.py --turn                # + one scored turn
+    python scripts/cloud_voice_probe.py --turn "Can I get you some water?"
 
 What it proves, in order:
   0. `POST /sessions` issues a session id (and creates its record).
@@ -29,7 +31,11 @@ What it proves, in order:
      looked like for three days.
   4. ICE reaches `connected` over the relay.
   5. A v1 game event arrives on the data channel.
-  6. `/end` tears the session down.
+  6. With `--turn`: one typed student turn (`student_text`) is scored by the
+     referee and answered by the patient. That is one referee and one patient
+     LLM call, so it is what puts `[usage]` lines in the runtime log.
+     Without it the probe makes no LLM call at all.
+  7. `/end` tears the session down.
 
 This starts a real, billable AgentCore session, so `/end` runs in a `finally`
 even when an assertion fails. Exits non-zero on the first failure, so it can
@@ -57,6 +63,14 @@ AMPLIFY_OUTPUTS = REPO_ROOT / "amplify_outputs.json"
 GATHER_TIMEOUT = 20
 ICE_CONNECT_TIMEOUT = 30
 EVENT_TIMEOUT = 20
+# Referee + patient LLM on a possibly cold container, plus retries.
+TURN_TIMEOUT = 60
+
+# What --turn sends when given no text: a plain opener any scenario scores.
+DEFAULT_TURN = (
+    "Hi, I'm one of the students here. I can see you're really upset. "
+    "Can you tell me what's going on?"
+)
 
 # AgentCore's invoke_agent_runtime rejects a runtimeSessionId outside this range
 # client-side, before any network call (voice_kit gotcha #5).
@@ -88,6 +102,24 @@ def candidate_lines(sdp: str) -> list[str]:
     ]
 
 
+def turn_result(events: list[str]) -> tuple[list[str], str | None]:
+    """The scored actions and the first patient reply among raw data-channel
+    messages. The reply is None until the patient has answered."""
+    actions: list[str] = []
+    reply = None
+    for raw in events:
+        event = json.loads(raw)
+        if event.get("type") == "action_detected":
+            actions.append(event.get("action_type", ""))
+        elif (
+            event.get("type") == "transcript_update"
+            and event.get("role") == "patient"
+            and reply is None
+        ):
+            reply = event.get("content", "")
+    return actions, reply
+
+
 def build_peer_connection(ice_servers: list[dict]):
     """An aiortc peer connection configured with the KVS TURN servers."""
     from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection
@@ -107,7 +139,7 @@ def build_peer_connection(ice_servers: list[dict]):
     return RTCPeerConnection(configuration)
 
 
-async def probe(api_base: str) -> None:
+async def probe(api_base: str, turn: str | None = None) -> None:
     import aiohttp
     from aiortc import RTCSessionDescription
 
@@ -250,6 +282,25 @@ async def probe(api_base: str) -> None:
             ):
                 fail(f"data channel payload is not a v1 envelope: {event!r}")
             ok(f"data channel delivered a v1 {event['type']} event")
+
+            # --- 6. one typed turn (--turn) ---------------------------------
+            if turn is not None:
+                channel.send(
+                    json.dumps({"v": 1, "type": "student_text", "content": turn})
+                )
+                deadline = time.monotonic() + TURN_TIMEOUT
+                actions, reply = turn_result(events)
+                while reply is None:
+                    if time.monotonic() > deadline:
+                        fail(
+                            f"no patient reply within {TURN_TIMEOUT}s of a typed "
+                            "turn — check the runtime log for the referee and "
+                            "patient-LLM lines ([timing], [usage], [retry])"
+                        )
+                    await asyncio.sleep(0.25)
+                    actions, reply = turn_result(events)
+                ok(f"typed turn scored {actions or 'no actions'}")
+                ok(f"patient replied: {reply[:120]!r}")
         finally:
             # A real AgentCore session is running and billing regardless of how
             # we got here, so tear it down on the failure path too.
@@ -271,6 +322,11 @@ async def probe(api_base: str) -> None:
                 print(f"  ! /end failed: {e}", file=sys.stderr)
 
     print("\nCloud voice probe PASSED — relay-only ICE connected end to end.")
+    if turn is not None:
+        print(
+            "One referee + one patient LLM call made: their [usage] lines are in "
+            "the runtime log group."
+        )
 
 
 def main() -> None:
@@ -280,9 +336,19 @@ def main() -> None:
         default=None,
         help="Control-plane base URL (default: custom.apiUrl from amplify_outputs.json)",
     )
+    parser.add_argument(
+        "--turn",
+        nargs="?",
+        const=DEFAULT_TURN,
+        default=None,
+        metavar="TEXT",
+        help="After connecting, send one typed student turn and wait for the "
+        "patient's reply (exercises the referee + patient LLM). TEXT defaults to "
+        "a generic opener",
+    )
     args = parser.parse_args()
     api_base = args.api_base or default_api_base()
-    asyncio.run(probe(api_base.rstrip("/")))
+    asyncio.run(probe(api_base.rstrip("/"), turn=args.turn))
 
 
 if __name__ == "__main__":
