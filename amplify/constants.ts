@@ -191,10 +191,16 @@ export function voiceRuntimeName(backendId: {
  * Sizing knobs for the control-plane API Lambda. No `handler`: it is a
  * container-image function (api/Dockerfile.api), so the entry point is the
  * image's CMD (uvicorn under the Lambda Web Adapter), not a handler string.
+ *
+ * The timeout covers `/signal`, which waits on `invoke_agent_runtime`: a new
+ * AgentCore microVM spends 12-17 s provisioning before the container answers,
+ * and 21.5 s was measured at 25 concurrent starts. A function URL is bounded
+ * only by the function's own timeout (there is no API Gateway 29 s cap), and
+ * boto3's default 60 s read timeout bounds the invoke itself.
  */
 export const API_LAMBDA = {
   memorySizeMb: 512,
-  timeoutSeconds: 30,
+  timeoutSeconds: 60,
 };
 
 /**

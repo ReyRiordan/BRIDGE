@@ -242,8 +242,11 @@ describe('voiceRuntimeName', () => {
 })
 
 describe('API_LAMBDA', () => {
-  test('fits inside the Function URL 30s response window', () => {
-    expect(API_LAMBDA.timeoutSeconds).toBeLessThanOrEqual(30)
+  test('outlasts a cold AgentCore start on /signal, within the boto3 read timeout', () => {
+    // 12-17 s of microVM provisioning (21.5 s measured at 25 concurrent
+    // starts) must fit; boto3's default 60 s read timeout bounds the invoke.
+    expect(API_LAMBDA.timeoutSeconds).toBeGreaterThanOrEqual(45)
+    expect(API_LAMBDA.timeoutSeconds).toBeLessThanOrEqual(60)
   })
 })
 
