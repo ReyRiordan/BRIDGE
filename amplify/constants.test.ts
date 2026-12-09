@@ -5,6 +5,7 @@ import {
   API_IMAGE_EXCLUDE,
   API_LAMBDA,
   API_SECRET_NAMES,
+  CAP_ALARMS,
   KVS_CHANNEL_COUNT,
   kvsChannelName,
   RUNTIME_NAME_MAX_LENGTH,
@@ -265,6 +266,24 @@ describe('SESSION_CAP', () => {
 
   test('the window is a whole number of seconds (an env var string)', () => {
     expect(Number.isInteger(SESSION_CAP.windowSeconds)).toBe(true)
+  })
+})
+
+describe('CAP_ALARMS', () => {
+  // The metric filters match these phrases in the API's log lines: a reworded
+  // Python message would silently stop the alerts.
+  const sessionsPy = readFileSync(new URL('../api/sessions.py', import.meta.url), 'utf8')
+
+  test.each(CAP_ALARMS.map((a) => [a.id, a.phrase]))(
+    '%s matches a log message in api/sessions.py',
+    (_id, phrase) => {
+      expect(sessionsPy).toContain(`"${phrase}`)
+    },
+  )
+
+  test('ids are unique', () => {
+    const ids = CAP_ALARMS.map((a) => a.id)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })
 

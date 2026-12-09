@@ -222,6 +222,31 @@ export const SESSION_CAP = {
 };
 
 /**
+ * CloudWatch alarms on the API Lambda's log lines (api/sessions.py), published
+ * to one SNS topic. Each `phrase` must appear verbatim in the Python log
+ * message, and constants.test.ts checks that it does. An alarm fires on the
+ * first matching line in a period and emails once more when it clears. The
+ * email subscription is added by hand (docs/backend/deployment.md), never
+ * here: the repo is public.
+ */
+export const CAP_ALARMS = [
+  {
+    id: 'SessionCapReached',
+    phrase: 'session cap reached',
+    description: 'BRIDGE turned a student away: the concurrent-session cap was reached.',
+  },
+  {
+    id: 'SessionCapCheckFailed',
+    phrase: 'session cap check failed',
+    description: 'BRIDGE could not count live sessions, so the cap is not being enforced (fail open).',
+  },
+] as const;
+
+/** Alarm period: a burst of refusals within one period is one email. */
+export const CAP_ALARM_PERIOD_MINUTES = 5;
+export const ALARM_METRIC_NAMESPACE = 'BRIDGE';
+
+/**
  * Browser origins allowed to call the API. FastAPI's CORSMiddleware owns CORS —
  * the Function URL is deliberately configured WITHOUT `cors`, since configuring
  * both duplicates the headers and browsers reject the response.
