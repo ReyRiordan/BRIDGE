@@ -20,6 +20,8 @@ const ERROR_COPY: Record<string, string> = {
     'Microphone access is required — allow it in your browser, then try again.',
   ICE_STALL: 'Could not reach the patient. Please try again.',
   SESSION_CREATE_FAILED: 'Could not start the session. Please try again.',
+  SITE_FULL:
+    'BRIDGE is at capacity right now. Please wait a few minutes and press Retry — nothing has been recorded yet.',
 }
 
 const CONNECTION_LOST: EndOutcome = {

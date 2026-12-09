@@ -55,6 +55,7 @@ Bounded on purpose, and asymmetric around `BEGIN`:
 | Pre-`BEGIN`, second `ICE_STALL` | Inline intro error, manual Retry. |
 | Pre-`BEGIN`, any other failure (`CONNECTION_FAILED`, a 502 from `/start`) | No retry — it is server-side, and a second attempt fails the same way. |
 | `POST /sessions` fails | `SESSION_CREATE_FAILED` on the intro screen; `/start` is never called. The student's Begin retry creates a fresh session. |
+| `POST /sessions` returns 503 `SITE_FULL` (the concurrency cap, `../backend/deployment.md#concurrent-session-cap`) | `createSession` throws `SiteFullError`; the hook keeps the code `SITE_FULL` and the intro screen shows the capacity copy from `ERROR_COPY` (`App.tsx`) with a manual Retry. No automatic retry, and nothing is recorded. |
 | Post-`BEGIN`, any drop | **Zero** automatic retries → `connectionLost`. |
 
 Game state lives in memory on the container. A mid-game reconnect that lands on

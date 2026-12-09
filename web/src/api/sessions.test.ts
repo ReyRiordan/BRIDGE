@@ -1,4 +1,4 @@
-import { createSession } from './sessions'
+import { createSession, SiteFullError } from './sessions'
 
 const BODY = {
   netid: 'abc123',
@@ -34,6 +34,22 @@ describe('createSession', () => {
   it('throws on an HTTP error', async () => {
     stubFetch(422, { detail: 'Enter a valid NetID.' })
     await expect(createSession(BODY)).rejects.toThrow('HTTP 422')
+  })
+
+  it("throws SiteFullError on the cap's 503 SITE_FULL", async () => {
+    stubFetch(503, {
+      detail: { code: 'SITE_FULL', message: 'BRIDGE is at capacity.' },
+    })
+    const err = await createSession(BODY).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(SiteFullError)
+    expect((err as SiteFullError).code).toBe('SITE_FULL')
+  })
+
+  it('treats any other 503 as a plain failure', async () => {
+    stubFetch(503, { detail: 'Service Unavailable' })
+    const err = await createSession(BODY).catch((e: unknown) => e)
+    expect(err).not.toBeInstanceOf(SiteFullError)
+    expect((err as Error).message).toContain('HTTP 503')
   })
 
   it('rejects an id for another scenario or of the wrong type', async () => {

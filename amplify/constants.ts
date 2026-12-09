@@ -204,6 +204,24 @@ export const API_LAMBDA = {
 };
 
 /**
+ * The concurrency cap `POST /sessions` enforces (api/sessions.py), passed to
+ * the API Lambda as `MAX_ACTIVE_SESSIONS` / `ACTIVE_SESSION_WINDOW_S`. A session
+ * counts while it is `started`/`active` and created within the window, Voice
+ * and Text alike (both use Inworld TTS); over the cap the API answers 503
+ * `SITE_FULL`.
+ *
+ * 50 sits inside the tightest provider limits with margin to spare: Inworld
+ * Creator's 10 concurrent generations and Transcribe's 25 concurrent streams
+ * (see docs/backend/deployment.md#capacity). The 420 s window is the 300 s case
+ * time limit plus connect time and `GAME_GRACE_SECONDS`, with margin, so a tab
+ * closed without `/end` stops holding a slot.
+ */
+export const SESSION_CAP = {
+  maxActive: 50,
+  windowSeconds: 420,
+};
+
+/**
  * Browser origins allowed to call the API. FastAPI's CORSMiddleware owns CORS —
  * the Function URL is deliberately configured WITHOUT `cors`, since configuring
  * both duplicates the headers and browsers reject the response.

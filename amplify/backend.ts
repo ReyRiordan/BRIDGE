@@ -37,6 +37,7 @@ import {
   API_SECRET_NAMES,
   KVS_CHANNEL_COUNT,
   SECRET_NAMES,
+  SESSION_CAP,
   SESSION_SUMMARY_ATTRIBUTES,
   SESSIONS_INDEX,
   VOICE_CONFIG,
@@ -110,6 +111,8 @@ const apiFn = new DockerImageFunction(stack, 'BridgeApi', {
   environment: {
     ALLOWED_ORIGINS: ALLOWED_ORIGINS.join(','),
     SESSIONS_TABLE: sessionsTable.tableName,
+    MAX_ACTIVE_SESSIONS: String(SESSION_CAP.maxActive),
+    ACTIVE_SESSION_WINDOW_S: String(SESSION_CAP.windowSeconds),
     // The results-page password, resolved from SSM by voice_kit.config at
     // cold start (api/admin.py imports it explicitly).
     SECRETS_FROM_SSM: API_SECRET_NAMES.join(','),
