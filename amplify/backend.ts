@@ -20,6 +20,8 @@ import { defineBackend } from '@aws-amplify/backend';
 import { CDKContextKey, ParameterPathConversions } from '@aws-amplify/platform-core';
 import type { BackendIdentifier } from '@aws-amplify/plugin-types';
 import { Duration, RemovalPolicy } from 'aws-cdk-lib';
+import { Alarm, ComparisonOperator, TreatMissingData } from 'aws-cdk-lib/aws-cloudwatch';
+import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { AttributeType, BillingMode, ProjectionType, Table } from 'aws-cdk-lib/aws-dynamodb';
 import { Platform } from 'aws-cdk-lib/aws-ecr-assets';
 import {
@@ -29,12 +31,17 @@ import {
   FunctionUrlAuthType,
 } from 'aws-cdk-lib/aws-lambda';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
+import { FilterPattern, LogGroup, MetricFilter } from 'aws-cdk-lib/aws-logs';
+import { Topic } from 'aws-cdk-lib/aws-sns';
 
 import {
+  ALARM_METRIC_NAMESPACE,
   ALLOWED_ORIGINS,
   API_IMAGE_EXCLUDE,
   API_LAMBDA,
   API_SECRET_NAMES,
+  CAP_ALARM_PERIOD_MINUTES,
+  CAP_ALARMS,
   KVS_CHANNEL_COUNT,
   SECRET_NAMES,
   SESSION_CAP,
@@ -147,6 +154,47 @@ apiFn.addToRolePolicy(
 );
 
 const apiFnUrl = apiFn.addFunctionUrl({ authType: FunctionUrlAuthType.NONE });
+
+// ---------------------------------------------------------------------------
+// Session-cap alerts
+//
+// A metric filter per CAP_ALARMS phrase on the API Lambda's log group, an
+// alarm on each, and one SNS topic for both. The email subscription is added
+// with the CLI after deploy (docs/backend/deployment.md#cap-alerts), so no
+// address lives in this public repo. The log group is Lambda's default one,
+// which already exists, so it is imported rather than created.
+// ---------------------------------------------------------------------------
+const alertsTopic = new Topic(stack, 'BridgeAlerts', {
+  displayName: 'BRIDGE alerts',
+});
+const apiLogGroup = LogGroup.fromLogGroupName(
+  stack,
+  'BridgeApiLogGroup',
+  `/aws/lambda/${apiFn.functionName}`,
+);
+for (const { id, phrase, description } of CAP_ALARMS) {
+  const metricName = `${id}-${backendId.name}`;
+  const filter = new MetricFilter(stack, `${id}Filter`, {
+    logGroup: apiLogGroup,
+    filterPattern: FilterPattern.literal(`"${phrase}"`),
+    metricNamespace: ALARM_METRIC_NAMESPACE,
+    metricName,
+    metricValue: '1',
+  });
+  const alarm = new Alarm(stack, `${id}Alarm`, {
+    alarmDescription: description,
+    metric: filter.metric({
+      statistic: 'Sum',
+      period: Duration.minutes(CAP_ALARM_PERIOD_MINUTES),
+    }),
+    threshold: 1,
+    evaluationPeriods: 1,
+    comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+    treatMissingData: TreatMissingData.NOT_BREACHING,
+  });
+  alarm.addAlarmAction(new SnsAction(alertsTopic));
+  alarm.addOkAction(new SnsAction(alertsTopic));
+}
 
 // ---------------------------------------------------------------------------
 // Voice runtime

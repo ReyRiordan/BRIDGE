@@ -189,8 +189,31 @@ A reply holds a slot only while it is generated. At 25 sessions, generations ave
 - **Config:** `SESSION_CAP` in `amplify/constants.ts` (50 sessions, 420 s: the 300 s time limit plus connect time and `GAME_GRACE_SECONDS`, with margin), passed to the API Lambda as `MAX_ACTIVE_SESSIONS` / `ACTIVE_SESSION_WINDOW_S`. Unset means uncapped (local dev, tests). Change it in `constants.ts` and redeploy.
 - **No exemptions:** the `loadtest` and `probe` NetIDs obey the cap like students; the cloud probe failing on a full site is a true signal.
 - **Fail open:** a failed count is logged (`session cap check failed`) and the session is created. Count-then-put is not atomic, so a simultaneous burst can overshoot by a few.
-- **Seeing it hit:** `session cap reached: <n> live, cap <c>` warnings in the API Lambda log group.
+- **Seeing it hit:** `session cap reached: <n> live, cap <c>` warnings in the API Lambda log group, and an email ([Cap alerts](#cap-alerts)).
 - **When to raise it:** to ~75 once the Transcribe raise (`L-0599F82B` ≥ 300) lands; beyond ~100 only with Inworld Builder and a load test at the new level.
+
+#### Cap alerts
+
+Two CloudWatch alarms watch the API Lambda's log group through metric filters (`CAP_ALARMS` in `amplify/constants.ts`, wired in `backend.ts`): **`SessionCapReached`** on `session cap reached` and **`SessionCapCheckFailed`** on `session cap check failed` (the cap is not being enforced). Each fires on one matching line in a 5-minute period and returns to OK on the first quiet one. Both notify the stack's `BridgeAlerts` SNS topic on ALARM and on OK, so a burst of refusals sends one email when it starts and one when it ends. Metrics are in the `BRIDGE` namespace, suffixed with the branch name.
+
+The email subscription is **not** in the stack, because the repo is public. Add it once per backend with the CLI; AWS sends a confirmation email, and nothing is delivered until its link is clicked:
+
+```bash
+TOPIC=$(aws sns list-topics --region us-east-1 --profile compass-test \
+  --query "Topics[?contains(TopicArn,'main-branch') && contains(TopicArn,'BridgeAlerts')].TopicArn" --output text)
+aws sns subscribe --topic-arn "$TOPIC" --protocol email --notification-endpoint <address> \
+  --region us-east-1 --profile compass-test
+aws sns list-subscriptions-by-topic --topic-arn "$TOPIC" --region us-east-1 --profile compass-test   # not PendingConfirmation
+```
+
+Test the path end to end with a forced state, which sends a real email and resets on the next evaluation:
+
+```bash
+ALARM=$(aws cloudwatch describe-alarms --alarm-name-prefix amplify-d8vcc5ya6qjw1-main --region us-east-1 --profile compass-test \
+  --query "MetricAlarms[?contains(AlarmName,'SessionCapReached')].AlarmName" --output text)
+aws cloudwatch set-alarm-state --alarm-name "$ALARM" --state-value ALARM --state-reason "test" \
+  --region us-east-1 --profile compass-test
+```
 
 ### Load test
 
