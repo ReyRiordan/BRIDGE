@@ -1,66 +1,39 @@
-import {
-  OUTCOME_LABEL,
-  latency,
-  localDay,
-  mmss,
-  outcomeOf,
-  signed,
-  timeUsed,
-} from './format'
+import { dayLabel, minSec, oneDp, pct, signed } from './format'
 
-describe('mmss', () => {
+describe('format', () => {
   it.each([
-    [0, '00:00'],
-    [12.9, '00:12'],
-    [65, '01:05'],
-    [300, '05:00'],
-    [-3, '00:00'],
-  ])('%s → %s', (t, out) => expect(mmss(t)).toBe(out))
-})
+    [0, '0:00'],
+    [65, '1:05'],
+    [212.4, '3:32'],
+    [-3, '0:00'],
+  ])('minSec(%s) → %s', (t, out) => expect(minSec(t)).toBe(out))
 
-describe('signed', () => {
-  it('uses a real minus, a plus, and a bare zero', () => {
+  it('pct', () => {
+    expect(pct(0.4167)).toBe('42%')
+    expect(pct(1)).toBe('100%')
+    expect(pct(null)).toBe('—')
+  })
+
+  it('oneDp', () => {
+    expect(oneDp(3.25)).toBe('3.3')
+    expect(oneDp(4)).toBe('4')
+    expect(oneDp(null)).toBe('—')
+  })
+
+  it('signed uses a real minus', () => {
     expect(signed(-3)).toBe('−3')
     expect(signed(2)).toBe('+2')
     expect(signed(0)).toBe('0')
   })
-})
 
-describe('outcomeOf', () => {
-  it.each([
-    ['success', 'goal', 'Success'],
-    ['fail', 'max', 'Escalated to max'],
-    ['fail', 'timeout', 'Timed out'],
-    ['fail', 'end_action', 'Ended by action'],
-    ['fail', null, 'Failed'],
-    ['abandoned', 'abandoned', 'Abandoned'],
-    ['abandoned', null, 'Abandoned'],
-    ['never_connected', null, 'Never connected'],
-    ['active', null, 'In progress'],
-    ['started', null, 'In progress'],
-  ] as const)('%s / %s → %s', (display_status, end_reason, label) => {
-    expect(OUTCOME_LABEL[outcomeOf({ display_status, end_reason })]).toBe(label)
-  })
-})
-
-describe('timeUsed', () => {
-  it('shows used / limit, or a dash with no duration', () => {
-    expect(timeUsed({ duration_s: 212.4, time_limit_s: 300 })).toBe(
-      '03:32 / 05:00',
+  it('dayLabel', () => {
+    const now = new Date(2026, 11, 9, 15, 0)
+    expect(dayLabel(new Date(2026, 11, 9, 1, 0).toISOString(), now)).toBe(
+      'Today',
     )
-    expect(timeUsed({ time_limit_s: 300 })).toBe('— / 05:00')
-  })
-})
-
-describe('latency and localDay', () => {
-  it('formats a reply gap to one decimal', () => {
-    expect(latency(3.6)).toBe('+3.6 s')
-    expect(latency(4)).toBe('+4.0 s')
-  })
-
-  it('takes the local calendar day, empty for a bad date', () => {
-    const iso = new Date(2026, 10, 3, 23, 30).toISOString()
-    expect(localDay(iso)).toBe('2026-11-03')
-    expect(localDay('nope')).toBe('')
+    expect(dayLabel(new Date(2026, 11, 8, 23, 0).toISOString(), now)).toBe(
+      'Yesterday',
+    )
+    expect(dayLabel('nonsense', now)).toBe('nonsense')
   })
 })

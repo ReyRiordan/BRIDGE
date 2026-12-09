@@ -163,63 +163,55 @@ def test_dynamo_put_shape():
     stubber.assert_no_pending_responses()
 
 
-def test_dynamo_query_reads_every_page_of_the_index():
+def test_dynamo_scan_reads_every_page_newest_first():
     store, stubber = a_dynamo_store()
-    expected = {
-        "TableName": "BridgeSessions",
-        "IndexName": "by_created",
-        "KeyConditionExpression": Key("kind").eq("session"),
-        "ScanIndexForward": False,
-    }
     stubber.add_response(
-        "query",
+        "scan",
         {
-            "Items": [{"session_id": {"S": "b"}, "duration_s": {"N": "2.5"}}],
-            "LastEvaluatedKey": {"session_id": {"S": "b"}},
+            "Items": [
+                {
+                    "session_id": {"S": "a"},
+                    "created_at": {"S": "2026-01-01"},
+                    "duration_s": {"N": "2.5"},
+                }
+            ],
+            "LastEvaluatedKey": {"session_id": {"S": "a"}},
         },
-        expected,
+        {"TableName": "BridgeSessions"},
     )
     stubber.add_response(
-        "query",
-        {"Items": [{"session_id": {"S": "a"}, "escalation": {"N": "3"}}]},
-        {**expected, "ExclusiveStartKey": {"session_id": "b"}},
+        "scan",
+        {
+            "Items": [
+                {
+                    "session_id": {"S": "b"},
+                    "created_at": {"S": "2026-02-01"},
+                    "escalation": {"N": "3"},
+                }
+            ]
+        },
+        {"TableName": "BridgeSessions", "ExclusiveStartKey": {"session_id": "a"}},
     )
     with stubber:
-        items = store.list_summaries()
+        items = store.scan_all()
     assert items == [
-        {"session_id": "b", "duration_s": 2.5},
-        {"session_id": "a", "escalation": 3},
+        {"session_id": "b", "created_at": "2026-02-01", "escalation": 3},
+        {"session_id": "a", "created_at": "2026-01-01", "duration_s": 2.5},
     ]
-
-
-def test_dynamo_get_converts_decimals():
-    store, stubber = a_dynamo_store()
-    stubber.add_response(
-        "get_item",
-        {"Item": {"session_id": {"S": "a"}, "t": {"N": "1.5"}}},
-        {"TableName": "BridgeSessions", "Key": {"session_id": "a"}},
-    )
-    stubber.add_response(
-        "get_item", {}, {"TableName": "BridgeSessions", "Key": {"session_id": "z"}}
-    )
-    with stubber:
-        assert store.get("a") == {"session_id": "a", "t": 1.5}
-        assert store.get("z") is None
 
 
 def test_file_store_round_trip(tmp_path):
     store = FileSessionStore(tmp_path / "sessions")
+    assert store.scan_all() == []
     store.put({"session_id": "s1", "created_at": "2026-01-01"})
     store.put({"session_id": "s2", "created_at": "2026-02-01"})
-    assert store.get("s1") == {"session_id": "s1", "created_at": "2026-01-01"}
-    assert store.get("nope") is None
-    assert [i["session_id"] for i in store.list_summaries()] == ["s2", "s1"]
+    assert [i["session_id"] for i in store.scan_all()] == ["s2", "s1"]
     assert json.loads((tmp_path / "sessions" / "s1.json").read_text())
 
 
 def test_file_store_refuses_a_path_like_id(tmp_path):
     with pytest.raises(ValueError):
-        FileSessionStore(tmp_path).get("../x")
+        FileSessionStore(tmp_path).put({"session_id": "../x"})
 
 
 def test_store_selection(monkeypatch, tmp_path):

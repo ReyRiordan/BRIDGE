@@ -1,110 +1,107 @@
-import type { Scenario } from '../types/scenario'
-import type { SessionRecord, SessionSummary } from './types'
+import type { Block, Outcomes, ScenarioStats, Stats } from './types'
 
-/** Test fixtures shaped like the results API's responses. */
+/** Server-shaped stats for tests (`api/aggregates.py`). */
 
-export function summary(
-  overrides: Partial<SessionSummary> = {},
-): SessionSummary {
+export function outcomes(overrides: Partial<Outcomes> = {}): Outcomes {
   return {
-    session_id: 'scenario_1--a',
-    created_at: '2026-11-10T15:00:00+00:00',
-    netid: 'test01',
+    n: 10,
+    suppressed: false,
+    completed: 9,
+    counts: {
+      goal: 6,
+      end_action: 0,
+      timeout: 2,
+      max: 1,
+      abandoned: 1,
+      other: 0,
+    },
+    success_rate: 6 / 9,
+    median_duration_s: 212.4,
+    mean_start_escalation: 7,
+    mean_final_escalation: 2.25,
+    mean_helpful: 3.1,
+    mean_escalating: 0.8,
+    ...overrides,
+  }
+}
+
+export function block(overrides: Partial<Block> = {}): Block {
+  return {
+    usage: {
+      sessions: 10,
+      students: 7,
+      voice: 6,
+      text: 4,
+      in_progress: 1,
+      never_connected: 2,
+    },
+    outcomes: outcomes(),
+    progression: [
+      {
+        attempt: '1',
+        n: 7,
+        suppressed: false,
+        students: 7,
+        success_rate: 0.5,
+        mean_final_escalation: 3,
+      },
+      { attempt: '2', n: 2, suppressed: true },
+      { attempt: '3+', n: 0, suppressed: true },
+    ],
+    ...overrides,
+  }
+}
+
+export function scenarioStats(
+  overrides: Partial<ScenarioStats> = {},
+): ScenarioStats {
+  return {
+    ...block(),
     scenario_id: 'scenario_1',
-    scenario_title: 'Scenario One',
-    mode: 'voice',
-    status: 'success',
-    display_status: 'success',
-    end_reason: 'goal',
-    start_escalation: 5,
-    escalation: 0,
+    title: 'Agitated Child',
     max_escalation: 10,
-    time_limit_s: 300,
-    started_at: '2026-11-10T15:00:05+00:00',
-    duration_s: 212.4,
-    helpful_count: 3,
-    escalating_count: 1,
-    updated_at: '2026-11-10T15:04:00+00:00',
+    actions: {
+      n: 10,
+      suppressed: false,
+      items: [
+        {
+          type: 'Calm voice',
+          desc: 'Calm tone',
+          point_change: -2,
+          tone: 'helpful',
+          detections: 12,
+          sessions_using: 8,
+          share: 0.8,
+        },
+        {
+          type: 'Threaten restraint',
+          desc: 'Threats',
+          point_change: 3,
+          tone: 'escalating',
+          detections: 2,
+          sessions_using: 2,
+          share: 0.2,
+        },
+      ],
+    },
     ...overrides,
   }
 }
 
-export function record(overrides: Partial<SessionRecord> = {}): SessionRecord {
+export function stats(overrides: Partial<Stats> = {}): Stats {
   return {
-    ...summary(),
-    reason: null,
-    goal: 0,
-    turns: [
-      {
-        role: 'student',
-        t: 12.3,
-        at: '2026-11-10T15:00:17+00:00',
-        content: 'I hear that you want to go home.',
-        source: 'voice',
-        actions: [
-          { type: 'Acknowledge autonomy', point_change: -3, repeat: false },
-        ],
-        escalation_after: 2,
-      },
-      {
-        role: 'patient',
-        t: 15.9,
-        at: '2026-11-10T15:00:21+00:00',
-        content: 'Then let me go.',
-      },
-      {
-        role: 'student',
-        t: 40,
-        at: '2026-11-10T15:00:45+00:00',
-        content: 'You could get very sick.',
-        source: 'text',
-        actions: [
-          { type: 'Explain risks', point_change: -2, repeat: false },
-          { type: 'Acknowledge autonomy', point_change: 0, repeat: true },
-        ],
-        escalation_after: 0,
-      },
-      {
-        role: 'patient',
-        t: 44.5,
-        at: '2026-11-10T15:00:50+00:00',
-        content: 'Fine.',
-      },
-    ],
-    timeline: [
-      { t: 0, escalation: 5, cause: 'start' },
-      { t: 12.3, escalation: 2, cause: 'turn' },
-      { t: 30, escalation: 3, cause: 'inactivity' },
-      { t: 40, escalation: 0, cause: 'turn' },
+    generated_at: '2026-12-09T15:00:00+00:00',
+    k: 5,
+    overall: block(),
+    scenarios: [
+      scenarioStats(),
+      scenarioStats({
+        scenario_id: 'scenario_2',
+        title: 'Leaving AMA',
+        outcomes: { n: 3, suppressed: true },
+        actions: { n: 3, suppressed: true },
+      }),
     ],
     ...overrides,
   }
-}
-
-const action = (type: string, point_change: number, extra = {}) => ({
-  type,
-  desc: `${type} desc`,
-  point_change,
-  persist: false,
-  layer: null,
-  active: null,
-  inactive: null,
-  ...extra,
-})
-
-export const SCENARIO: Scenario = {
-  id: 'scenario_1',
-  title: 'Scenario One',
-  intro_image: 'intro.png',
-  intro: '',
-  goal: '',
-  time_limit: 300,
-  point_bar: { max: 10, start: 5, goal: 0 },
-  actions: [
-    action('Acknowledge autonomy', -3),
-    action('Explain risks', -2),
-    action('Offer food', -1),
-    action('Threaten', 2),
-    action('Call security', 0, { ends_simulation: true, debrief: 'Ended.' }),
-  ],
 }

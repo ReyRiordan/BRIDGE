@@ -138,9 +138,10 @@ const apiFn = new DockerImageFunction(stack, 'BridgeApi', {
 // while auth is out of scope. `cors` is deliberately NOT configured — FastAPI's
 // CORSMiddleware owns CORS, and configuring both duplicates the headers, which
 // browsers reject.
-// Create (POST /sessions) plus the reads the results page needs. `grant`
-// covers the index ARNs too, which Query on the GSI requires.
-sessionsTable.grant(apiFn, 'dynamodb:PutItem', 'dynamodb:GetItem', 'dynamodb:Query');
+// Create (POST /sessions), the concurrency cap's Query on the GSI, and the
+// results page's Scan of whole items for its aggregates. `grant` covers the
+// index ARNs too, which Query on the GSI requires.
+sessionsTable.grant(apiFn, 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:Scan');
 
 // The API's SSM secrets, scoped to the same prefixes as the runtime's grant in
 // voice-runtime.ts (SecureStrings under the AWS-managed key need no kms grant).

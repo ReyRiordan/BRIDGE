@@ -1,33 +1,33 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import ResultsApp from './ResultsApp'
-import { SCENARIO, record, summary } from './fixtures'
+import { stats } from './fixtures'
 
-vi.mock('../api/scenario', () => ({ fetchScenario: vi.fn() }))
 vi.mock('./api', async (importOriginal) => {
   const real = await importOriginal<typeof import('./api')>()
   return {
     ...real,
     login: vi.fn(),
-    listSessions: vi.fn(),
-    getSession: vi.fn(),
+    getStats: vi.fn(),
+    getFeed: vi.fn(),
   }
 })
-import { fetchScenario } from '../api/scenario'
-import { Unauthorized, getSession, listSessions, login } from './api'
+import { Unauthorized, getFeed, getStats, login } from './api'
 
-function go(hash: string) {
-  act(() => {
-    window.location.hash = hash
-    window.dispatchEvent(new HashChangeEvent('hashchange'))
-  })
-}
+const NOW = new Date()
+const minutesAgo = (m: number) =>
+  new Date(NOW.getTime() - m * 60_000).toISOString()
 
 beforeEach(() => {
   sessionStorage.clear()
   window.location.hash = '#/results'
-  vi.mocked(listSessions).mockResolvedValue([summary()])
-  vi.mocked(getSession).mockResolvedValue(record())
-  vi.mocked(fetchScenario).mockResolvedValue(SCENARIO)
+  vi.mocked(getStats).mockResolvedValue(stats())
+  vi.mocked(getFeed).mockResolvedValue({
+    items: [
+      { scenario_title: 'Agitated Child', ended_at: minutesAgo(1) },
+      { scenario_title: 'Leaving AMA', ended_at: minutesAgo(2) },
+    ],
+    next_before: null,
+  })
 })
 
 afterEach(() => {
@@ -36,19 +36,20 @@ afterEach(() => {
 })
 
 describe('ResultsApp', () => {
-  it('shows the login form without a token, and the list after signing in', async () => {
+  it('shows the login form without a token, and the dashboard after signing in', async () => {
     vi.mocked(login).mockResolvedValue('tok-1')
     render(<ResultsApp />)
     expect(screen.getByLabelText('Password')).toBeDefined()
-    expect(listSessions).not.toHaveBeenCalled()
+    expect(getStats).not.toHaveBeenCalled()
 
     fireEvent.change(screen.getByLabelText('Password'), {
       target: { value: 'local' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-    expect(await screen.findByText('test01')).toBeDefined()
+    expect(await screen.findByText('How sessions ended')).toBeDefined()
     expect(login).toHaveBeenCalledWith('local')
-    expect(listSessions).toHaveBeenCalledWith('tok-1')
+    expect(getStats).toHaveBeenCalledWith('tok-1')
+    expect(getFeed).toHaveBeenCalledWith('tok-1', null)
     expect(sessionStorage.getItem('bridge.adminToken')).toBe('tok-1')
   })
 
@@ -66,43 +67,48 @@ describe('ResultsApp', () => {
 
   it('drops the token and returns to login on a 401', async () => {
     sessionStorage.setItem('bridge.adminToken', 'stale')
-    vi.mocked(listSessions).mockRejectedValue(new Unauthorized())
+    vi.mocked(getStats).mockRejectedValue(new Unauthorized())
     render(<ResultsApp />)
     expect(await screen.findByLabelText('Password')).toBeDefined()
     expect(screen.getByText(/sign-in has expired/)).toBeDefined()
     expect(sessionStorage.getItem('bridge.adminToken')).toBeNull()
   })
 
-  it('navigates list ↔ detail on the hash', async () => {
+  it('lists completed games with scenario and time only', async () => {
     sessionStorage.setItem('bridge.adminToken', 'tok-1')
     const { container } = render(<ResultsApp />)
-    await screen.findByText('test01')
-
-    fireEvent.click(
-      container.querySelector(
-        'tr[data-session="scenario_1--a"] td:nth-child(3)',
-      )!,
-    )
-    expect(window.location.hash).toBe('#/results/scenario_1--a')
-    act(() => window.dispatchEvent(new HashChangeEvent('hashchange')))
-    expect(await screen.findByText('Transcript')).toBeDefined()
-    expect(getSession).toHaveBeenCalledWith('tok-1', 'scenario_1--a')
-    expect(fetchScenario).toHaveBeenCalledWith('scenario_1')
-    expect(await screen.findByText(/Earned at 00:12/)).toBeDefined()
-
-    go('#/results')
-    expect(
-      await screen.findByRole('button', { name: 'Download CSV' }),
-    ).toBeDefined()
-    // The list is kept across navigation, not refetched.
-    expect(listSessions).toHaveBeenCalledTimes(1)
+    await screen.findByText('Recently completed')
+    await screen.findByText('Today')
+    const rows = container.querySelectorAll('[data-feed-item]')
+    expect(rows.length).toBe(2)
+    expect(rows[0].textContent).toContain('Agitated Child completed')
   })
 
-  it('returns to login when the detail fetch is a 401', async () => {
+  it('pages the feed with the server cursor', async () => {
     sessionStorage.setItem('bridge.adminToken', 'tok-1')
-    vi.mocked(getSession).mockRejectedValue(new Unauthorized())
-    go('#/results/scenario_1--a')
+    vi.mocked(getFeed)
+      .mockResolvedValueOnce({
+        items: [{ scenario_title: 'Agitated Child', ended_at: minutesAgo(1) }],
+        next_before: 'cursor-1',
+      })
+      .mockResolvedValueOnce({
+        items: [{ scenario_title: 'Leaving AMA', ended_at: minutesAgo(5) }],
+        next_before: null,
+      })
+    const { container } = render(<ResultsApp />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
+    await screen.findByText('Leaving AMA', { exact: false, selector: 'li *' })
+    expect(getFeed).toHaveBeenLastCalledWith('tok-1', 'cursor-1')
+    expect(container.querySelectorAll('[data-feed-item]').length).toBe(2)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('refetches stats and the feed on Refresh', async () => {
+    sessionStorage.setItem('bridge.adminToken', 'tok-1')
     render(<ResultsApp />)
-    expect(await screen.findByLabelText('Password')).toBeDefined()
+    await screen.findByText('How sessions ended')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await vi.waitFor(() => expect(getStats).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(getFeed).toHaveBeenCalledTimes(2))
   })
 })

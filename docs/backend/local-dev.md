@@ -105,7 +105,7 @@ cat .local-data/sessions/<session_id>.json   # status, turns, timeline
 
 `SESSIONS_TABLE` is ignored locally. The schema and write points are in [`README.md`](README.md#session-records).
 
-**The results page** reads the same files. Open `http://localhost:5173/#/results` and sign in with the password `local`, which the control plane accepts under the flag when `BRIDGE_ADMIN_PASSWORD` is unset (it logs a warning at startup). Set `BRIDGE_ADMIN_PASSWORD` in `.env` to try a real one. See [`../frontend/results.md`](../frontend/results.md).
+**The results page** aggregates the same files (it scans every JSON file under `SESSIONS_LOCAL_DIR`, so a run with no games shows locked, suppressed cards until five sessions finish). Open `http://localhost:5173/#/results` and sign in with the password `local`, which the control plane accepts under the flag when `BRIDGE_ADMIN_PASSWORD` is unset (it logs a warning at startup). Set `BRIDGE_ADMIN_PASSWORD` in `.env` to try a real one. See [`../frontend/results.md`](../frontend/results.md).
 
 ## Verifying: the Tier-1 smoke
 
