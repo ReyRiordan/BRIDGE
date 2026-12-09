@@ -232,3 +232,119 @@ def test_store_selection(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "bridge_local", False)
     monkeypatch.delenv("SESSIONS_TABLE", raising=False)
     assert isinstance(get_session_store(), MemorySessionStore)
+
+
+# --- concurrency cap -----------------------------------------------------------
+
+
+def live_item(n, *, status="active", mode="voice", age_s=60):
+    from datetime import datetime, timedelta, timezone
+
+    created = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+    return {
+        "session_id": f"scenario_3--live{n}",
+        "kind": "session",
+        "created_at": created.isoformat(),
+        "status": status,
+        "mode": mode,
+    }
+
+
+@pytest.fixture
+def cap(monkeypatch):
+    def set_cap(n, window=420):
+        monkeypatch.setenv("MAX_ACTIVE_SESSIONS", str(n))
+        monkeypatch.setenv("ACTIVE_SESSION_WINDOW_S", str(window))
+
+    return set_cap
+
+
+def test_under_the_cap_creates(client, memory, cap):
+    cap(2)
+    memory.put(live_item(1))
+    assert create(client).status_code == 200
+
+
+def test_at_the_cap_is_503_site_full_and_stores_nothing(client, memory, cap):
+    cap(2)
+    memory.put(live_item(1, status="started"))
+    memory.put(live_item(2, mode="text"))  # Text sessions count too
+    res = create(client)
+    assert res.status_code == 503
+    assert res.json()["detail"]["code"] == "SITE_FULL"
+    assert len(memory.items) == 2
+
+
+@pytest.mark.parametrize("status", ["success", "fail", "abandoned"])
+def test_finished_sessions_free_their_slot(client, memory, cap, status):
+    cap(1)
+    memory.put(live_item(1, status=status))
+    assert create(client).status_code == 200
+
+
+def test_sessions_older_than_the_window_do_not_count(client, memory, cap):
+    cap(1, window=420)
+    memory.put(live_item(1, status="active", age_s=600))
+    assert create(client).status_code == 200
+
+
+def test_no_cap_set_never_counts(client, memory, monkeypatch):
+    monkeypatch.delenv("MAX_ACTIVE_SESSIONS", raising=False)
+
+    def boom(_since):
+        raise AssertionError("count_active must not run without a cap")
+
+    monkeypatch.setattr(memory, "count_active", boom)
+    assert create(client).status_code == 200
+
+
+def test_a_failed_count_fails_open(client, memory, cap, monkeypatch):
+    cap(1)
+
+    def boom(_since):
+        raise RuntimeError("dynamo down")
+
+    monkeypatch.setattr(memory, "count_active", boom)
+    assert create(client).status_code == 200
+    assert len(memory.items) == 1
+
+
+def test_dynamo_count_active_query_shape_and_pages():
+    from boto3.dynamodb.conditions import Attr
+
+    store, stubber = a_dynamo_store()
+    expected = {
+        "TableName": "BridgeSessions",
+        "IndexName": "by_created",
+        "KeyConditionExpression": Key("kind").eq("session")
+        & Key("created_at").gte("2026-12-09T00:00:00+00:00"),
+        "FilterExpression": Attr("status").is_in(["started", "active"]),
+        "Select": "COUNT",
+    }
+    stubber.add_response(
+        "query",
+        {"Count": 3, "ScannedCount": 5, "LastEvaluatedKey": {"session_id": {"S": "b"}}},
+        expected,
+    )
+    stubber.add_response(
+        "query",
+        {"Count": 2, "ScannedCount": 2},
+        {**expected, "ExclusiveStartKey": {"session_id": "b"}},
+    )
+    with stubber:
+        assert store.count_active("2026-12-09T00:00:00+00:00") == 5
+    stubber.assert_no_pending_responses()
+
+
+def test_file_store_counts_live_sessions_in_the_window(tmp_path):
+    store = FileSessionStore(tmp_path)
+    store.put(
+        {"session_id": "a", "created_at": "2026-12-09T10:00:00", "status": "active"}
+    )
+    store.put(
+        {"session_id": "b", "created_at": "2026-12-09T10:00:00", "status": "fail"}
+    )
+    store.put(
+        {"session_id": "c", "created_at": "2026-12-09T08:00:00", "status": "started"}
+    )
+    assert store.count_active("2026-12-09T09:00:00") == 1

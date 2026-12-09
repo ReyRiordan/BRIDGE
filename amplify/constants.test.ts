@@ -9,6 +9,7 @@ import {
   kvsChannelName,
   RUNTIME_NAME_MAX_LENGTH,
   SECRET_NAMES,
+  SESSION_CAP,
   SESSION_SUMMARY_ATTRIBUTES,
   SESSIONS_INDEX,
   VOICE_CONFIG,
@@ -247,6 +248,23 @@ describe('API_LAMBDA', () => {
     // starts) must fit; boto3's default 60 s read timeout bounds the invoke.
     expect(API_LAMBDA.timeoutSeconds).toBeGreaterThanOrEqual(45)
     expect(API_LAMBDA.timeoutSeconds).toBeLessThanOrEqual(60)
+  })
+})
+
+describe('SESSION_CAP', () => {
+  test('is a positive whole cap', () => {
+    expect(Number.isInteger(SESSION_CAP.maxActive)).toBe(true)
+    expect(SESSION_CAP.maxActive).toBeGreaterThan(0)
+  })
+
+  test('outlasts a whole game, so a live session is never dropped from the count', () => {
+    // The longest case (time_limit 300 s) plus the runtime's end grace.
+    const longestGame = 300 + Number(VOICE_CONFIG.GAME_GRACE_SECONDS)
+    expect(SESSION_CAP.windowSeconds).toBeGreaterThan(longestGame)
+  })
+
+  test('the window is a whole number of seconds (an env var string)', () => {
+    expect(Number.isInteger(SESSION_CAP.windowSeconds)).toBe(true)
   })
 })
 

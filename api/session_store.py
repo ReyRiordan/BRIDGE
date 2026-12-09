@@ -29,11 +29,16 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOCAL_DIR = _REPO_ROOT / ".local-data" / "sessions"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_\-]+$")
 
+# A session still holding provider capacity: the API wrote it (`started`) or the
+# runtime connected it (`active`). Every other status is a finished game.
+LIVE_STATUSES = ("started", "active")
+
 
 class SessionStore(Protocol):
     def put(self, item: dict) -> None: ...
     def get(self, session_id: str) -> Optional[dict]: ...
     def list_summaries(self) -> list[dict]: ...
+    def count_active(self, since_iso: str) -> int: ...
 
 
 def to_dynamo(value: Any) -> Any:
@@ -58,6 +63,14 @@ def from_dynamo(value: Any) -> Any:
 
 def _newest_first(items: list[dict]) -> list[dict]:
     return sorted(items, key=lambda i: i.get("created_at", ""), reverse=True)
+
+
+def _count_live(items: list[dict], since_iso: str) -> int:
+    return sum(
+        1
+        for i in items
+        if i.get("created_at", "") >= since_iso and i.get("status") in LIVE_STATUSES
+    )
 
 
 class DynamoSessionStore:
@@ -87,6 +100,25 @@ class DynamoSessionStore:
             items.extend(from_dynamo(i) for i in page.get("Items", []))
             if "LastEvaluatedKey" not in page:
                 return items
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def count_active(self, since_iso: str) -> int:
+        """Live sessions created at or after ``since_iso``, from the index alone."""
+        from boto3.dynamodb.conditions import Attr, Key
+
+        kwargs = {
+            "IndexName": SESSIONS_INDEX,
+            "KeyConditionExpression": Key("kind").eq("session")
+            & Key("created_at").gte(since_iso),
+            "FilterExpression": Attr("status").is_in(list(LIVE_STATUSES)),
+            "Select": "COUNT",
+        }
+        count = 0
+        while True:
+            page = self._table.query(**kwargs)
+            count += page.get("Count", 0)
+            if "LastEvaluatedKey" not in page:
+                return count
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
@@ -121,6 +153,9 @@ class FileSessionStore:
             ]
         )
 
+    def count_active(self, since_iso: str) -> int:
+        return _count_live(self.list_summaries(), since_iso)
+
 
 class MemorySessionStore:
     def __init__(self):
@@ -134,6 +169,9 @@ class MemorySessionStore:
 
     def list_summaries(self) -> list[dict]:
         return _newest_first(list(self.items.values()))
+
+    def count_active(self, since_iso: str) -> int:
+        return _count_live(list(self.items.values()), since_iso)
 
 
 def get_session_store() -> SessionStore:

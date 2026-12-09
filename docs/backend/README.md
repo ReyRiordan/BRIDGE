@@ -6,7 +6,7 @@ Everything server-side in the BRIDGE rewrite: the control-plane Lambda, the voic
 
 | Tree | What it is | Runs on |
 |---|---|---|
-| `api/` | Thin FastAPI control plane: `GET /scenarios` (picker list) + `GET /scenario/{id}` (the whitelisted config; 404 on an unknown id) + `POST /sessions` (creates the session record and issues the session id; see [Session records](#session-records)) + the password-gated, read-only `/admin/*` results API (`POST /admin/login`, `GET /admin/sessions`, `GET /admin/sessions/{id}`; see [Results API](#results-api)) + the voice signaling router. Every scenario loads at import, so a broken bundle fails the cold start. Deliberately **pipecat-free**. Ships as a container image (`api/Dockerfile.api`) served by uvicorn under the Lambda Web Adapter; the Mangum `handler` is a zip fallback. | Lambda (container image, LWA) |
+| `api/` | Thin FastAPI control plane: `GET /scenarios` (picker list) + `GET /scenario/{id}` (the whitelisted config; 404 on an unknown id) + `POST /sessions` (creates the session record and issues the session id, or 503 `SITE_FULL` over the concurrency cap; see [Session records](#session-records)) + the password-gated, read-only `/admin/*` results API (`POST /admin/login`, `GET /admin/sessions`, `GET /admin/sessions/{id}`; see [Results API](#results-api)) + the voice signaling router. Every scenario loads at import, so a broken bundle fails the cold start. Deliberately **pipecat-free**. Ships as a container image (`api/Dockerfile.api`) served by uvicorn under the Lambda Web Adapter; the Mangum `handler` is a zip fallback. | Lambda (container image, LWA) |
 | `runtime/voice_kit/` | Vendored voice pipeline kit — control plane (router, config, KVS, errors) + pipeline (pipecat, providers, processors). | Lambda (control-plane half) + container (pipeline half) |
 | `runtime/bridge/` | BRIDGE's own runtime code: the game engine and the wire contract. Container-only. | AgentCore container |
 | `amplify/` | Amplify Gen 2 / CDK infra: `backend.ts` (API Lambda + Function URL + voice runtime), `constants.ts` (deploy-time config), `voice-runtime.ts` (the vendored kit module). | Deploy time |
@@ -106,7 +106,7 @@ Every case a student plays is one DynamoDB item in `BridgeSessions` (partition k
 
 | Writer | Does | Never |
 |---|---|---|
-| Control plane (`api/sessions.py`) | `POST /sessions {netid, scenario_id, mode}`: normalises the NetID (trim, lowercase, drop `@…`, then `^[a-z]+[0-9]*$` at 2–20 chars), checks the scenario and mode (422 otherwise), mints the id and `PutItem`s the item with `status: started` | — |
+| Control plane (`api/sessions.py`) | `POST /sessions {netid, scenario_id, mode}`: normalises the NetID (trim, lowercase, drop `@…`, then `^[a-z]+[0-9]*$` at 2–20 chars), checks the scenario and mode (422 otherwise), enforces the concurrency cap (503 `SITE_FULL`, nothing written; `deployment.md#concurrent-session-cap`), mints the id and `PutItem`s the item with `status: started` | — |
 | Runtime (`bridge/recorder.py`) | `UpdateItem` by session id, conditional on `attribute_exists(session_id)` | Create an item, read one, or see the NetID |
 
 The NetID stays in the control plane. The runtime only knows the session id, so personal data stays out of the voice container, its logs, AgentCore session names and signaling. A write for an id the API never issued fails its condition, is logged, and the game carries on. `POST /sessions` is unauthenticated, like the `/voice` endpoints.

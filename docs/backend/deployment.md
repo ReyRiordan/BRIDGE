@@ -140,9 +140,9 @@ Order matters at steps 5 → 6 → 7.
 
 ## Capacity
 
-BRIDGE is sized for **~300 simultaneous sessions**: one class.
+BRIDGE runs as an **async assignment**: students play on their own schedule, so concurrency is low (a deadline-night rush of ~35 starts/hour is 3–4 sessions at once). The site is **capped at 50 simultaneous sessions** ([Concurrent-session cap](#concurrent-session-cap)), a safety net well inside the live provider limits.
 
-**Load model (worst case).** The whole class presses Start within 1–2 minutes and plays the 5-minute case at the same time. Each session makes roughly one student turn every ~15 s, so steady state is about **20 turns/s**. A start-up spike of 300 starts in ~10 s (30 starts/s) is sized too. Spreading the peak or running cohorts in waves would allow lower limits, but would leave that burst unsized.
+**Load model.** Each session makes roughly one student turn every ~15 s and lasts ~6 minutes with connecting. With starts spread out, turns arrive at random, so a limit of *L* concurrent slots used at *u* per session holds until the Poisson tail of *N·u* over *L* matters. At ~0.5 % of the time over the limit (retries absorb the rest), that is ~110 sessions on Transcribe's 25 streams (*u* ≈ 0.13: one ~2 s stream per 15 s, an estimate) and ~100 on Inworld Creator's 10 generations (*u* ≈ 0.044, measured at 25 sessions). A class pressing Start together aligns turns and roughly halves both, which is why the cap is 50 and not 100. The account quotas below were requested for the original sizing, a synchronized class of 300 (20 turns/s, 30 starts/s); the cap does not depend on them.
 
 **Account quotas** (us-east-1, account 893361712219). Raises were requested on estimates, ahead of measurement. The 25-session load test then measured a peak of ~237k tokens/min, which projects to ~4.3M at 300 sessions with 1.5× headroom: inside the 15M requested (see [Load test](#load-test)). Every LLM call carries an output-token cap (`LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS`), because Bedrock reserves the cap against TPM at request start (`voice-kit/05-gotchas.md` #41). Throttles on the turn path are retried (`voice-kit/02-configuration.md#retries`).
 
@@ -169,17 +169,28 @@ aws service-quotas list-requested-service-quota-change-history --region us-east-
 
 **Fixed limits.** AWS will not raise the per-signaling-channel KVS limits: 50 concurrent TURN allocations (`L-AB63770C`) and 5 TPS on each of `DescribeSignalingChannel`, `GetSignalingChannelEndpoint` and `GetIceServerConfig`. A single channel would cap the stack far below 300, so the stack provisions a pool of `KVS_CHANNEL_COUNT` = 128 channels and every ICE fetch picks one at random ([`voice-kit/03-infrastructure.md`](voice-kit/03-infrastructure.md#kvs-signaling-channel-pool)). The arithmetic is in gotcha #40 of [`voice-kit/05-gotchas.md`](voice-kit/05-gotchas.md).
 
-**TTS: Inworld TTS-2 Flash, on the Builder plan for the class month.** Inworld limits concurrent generations by plan, not characters:
+**TTS: Inworld TTS-2 Flash, on the Creator plan.** Inworld limits concurrent generations by plan, not characters (there is no per-second TTS limit), and each plan's fee comes back as the same amount of usage credit:
 
 | Plan | Concurrent generations | Fee |
 |---|---|---|
 | On-Demand | 5 | — |
-| Creator | 10 | — |
-| **Builder** | **50** | $100/mo |
+| **Creator** | **10** | $25/mo |
+| Builder | 50 | $100/mo |
 | Developer | 150 | $300/mo |
 | Growth | 500 | $1.5k/mo |
 
-A reply holds a slot only while it is generated. At 25 sessions, generations averaged ~1.1 in flight with a peak of 8 (about 1 reply/s × ~1.1 s each), which scales to ~13 on average and ~25 at normal peaks for 300 sessions, against Builder's 50. Scaling the 25-session burst peak linearly instead gives ~96, which is Developer territory. That bound is pessimistic, because the load test aligns turns more tightly than a class does, so the 100-session stage measures the peak directly (the TTS concurrency query below). Over the plan's limit, Inworld refuses the generation with an immediate 429 (measured on On-Demand: exactly 6 concurrent succeed, the rest 429). The runtime retries a 429 three times with jittered backoff (≤ 2 s), so a short burst over the limit costs latency, and a sustained one ends in a failed reply. The 25 stage's apparent peak of 8 included stalled calls (below) that were not holding a slot. Builder's fee comes back as usage credit: Flash costs $9 per 1M characters there, and a class run is ~900k characters (~$8), so the $100 is the whole cost. An upgrade starts a new billing cycle immediately, so upgrade when the 100-session load test and the class both fit inside one month, then cancel (cancellation takes effect at the end of the period). If the 100-session peak × 3 exceeds 50, or the 300-session test shows more than 50 concurrent generations, take Developer for that month only. The plan is a billing change on the owner's Inworld account, not something deployed from here.
+A reply holds a slot only while it is generated. At 25 sessions, generations averaged ~1.1 in flight with a peak of 8 (about 1 reply/s × ~1.1 s each); the peak included stalled calls (below) that were not holding a slot. Text-mode sessions use TTS too (the patient still speaks), so both modes count toward the cap. Over the plan's limit Inworld serves requests best-effort: some get an immediate 429 (measured on On-Demand: exactly 6 concurrent succeed, the rest 429). The runtime retries a 429 three times with jittered backoff (≤ 2 s), so a short burst over the limit costs latency, and a sustained one ends in a failed reply. Creator's 10 fit ~100 random-arrival sessions and ~40 aligned ones, which with Transcribe's 25 streams sets the cap at 50. A class run is ~900k characters (~$9 at Creator's $10 per 1M Flash characters), inside the $25 credit. An upgrade starts a new billing cycle immediately; a cancellation takes effect at the end of the period. To run a synchronized live class instead, move to Builder and raise the cap (below). The plan is a billing change on the owner's Inworld account, not something deployed from here.
+
+### Concurrent-session cap
+
+`POST /sessions` refuses a new session with **503 `{"detail": {"code": "SITE_FULL", ...}}`** while `MAX_ACTIVE_SESSIONS` sessions are live, and writes nothing. The SPA shows the capacity message with a manual Retry (`../frontend/voice-integration.md`).
+
+- **What counts:** every session (Voice and Text) with `created_at` in the last `ACTIVE_SESSION_WINDOW_S` seconds and `status` still `started` or `active`. A finished game (`success`, `fail`, `abandoned`) frees its slot at once; a tab closed without `/end` stops counting when the window passes. One `Query` on the `by_created` index with `Select=COUNT` (`count_active` in `api/session_store.py`); `status` is already projected.
+- **Config:** `SESSION_CAP` in `amplify/constants.ts` (50 sessions, 420 s: the 300 s time limit plus connect time and `GAME_GRACE_SECONDS`, with margin), passed to the API Lambda as `MAX_ACTIVE_SESSIONS` / `ACTIVE_SESSION_WINDOW_S`. Unset means uncapped (local dev, tests). Change it in `constants.ts` and redeploy.
+- **No exemptions:** the `loadtest` and `probe` NetIDs obey the cap like students; the cloud probe failing on a full site is a true signal.
+- **Fail open:** a failed count is logged (`session cap check failed`) and the session is created. Count-then-put is not atomic, so a simultaneous burst can overshoot by a few.
+- **Seeing it hit:** `session cap reached: <n> live, cap <c>` warnings in the API Lambda log group.
+- **When to raise it:** to ~75 once the Transcribe raise (`L-0599F82B` ≥ 300) lands; beyond ~100 only with Inworld Builder and a load test at the new level.
 
 ### Load test
 
@@ -256,10 +267,9 @@ aws ec2 describe-instances --filters Name=tag:Name,Values=bridge-loadtest \
 |---|---|---|---|
 | Baseline | `run --sessions 1` | — | 0 errors; record p95 reply latency |
 | 25 | `run --sessions 25 --ramp-seconds 10` | current quotas | 0 ICE failures, 0 non-2xx, no unabsorbed throttles |
-| 100 | `run --sessions 100 --ramp-seconds 30` | `L-0599F82B` ≥ 300 and Inworld on Builder | the same, and p95 reply latency ≤ baseline + 1 s |
-| 300 | `run --sessions 300 --ramp-seconds 60` | `L-AB39D760` ≥ the requested value | the same, and every session ends in `game_over` or `cap`; report the Inworld 429 rate |
+| 50 (optional) | `run --sessions 50 --ramp-seconds 120`, off-hours (it fills the cap) | Inworld on Creator | the same, p95 reply latency ≤ baseline + 1 s, and `[tts]` calls over 3 s far below the 25 stage's 11 %; report the Inworld 429 rate |
 
-After the 25 stage, check `LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS` against the measured completion tokens (the usage query below): keep each well above the largest completion seen (deployed: 1024, 5–6× it), because a call that hits its cap returns an empty reply. Headroom costs only TPM reservation: (cap × calls/min) on top of the prompt tokens. If the projected need, peak tokens/min × 300/25 × 1.5, is above 15M, file an updated Bedrock request for `L-AB39D760`. If the 300 stage exhausts Inworld retries, take Developer for the month (above) and re-run.
+After each stage, check `LLM_MAX_TOKENS` / `REFEREE_MAX_TOKENS` against the measured completion tokens (the usage query below): keep each well above the largest completion seen (deployed: 1024, 5–6× it), because a call that hits its cap returns an empty reply. Headroom costs only TPM reservation: (cap × calls/min) on top of the prompt tokens. Before raising the cap past 50, load-test at the new level; if that run exhausts Inworld retries, the plan (above) is the limit.
 
 **Server-side numbers** come from CloudWatch Logs Insights, not the client. Run each over the stage's time window, on the runtime log group (`/aws/bedrock-agentcore/runtimes/Voice_d8vcc5ya6qjw1_main_branch-*-DEFAULT`) unless noted:
 
@@ -315,7 +325,7 @@ filter @message like /ClientLimitExceeded/
 | stats count() by bin(1m)
 ```
 
-**Browser TURN allocations** are counted by hand, because the load clients can't show them: aiortc allocates on one URI only, while Chrome allocates once per URI. Start one real SPA session in Chrome with `chrome://webrtc-internals` open and count the relay candidates gathered (`icecandidate` events with `typ relay`, or the local candidates of type `relay` in the stats). The 128-channel pool assumes ≤ 3; if the count is higher, raise `KVS_CHANNEL_COUNT` before the 300 stage.
+**Browser TURN allocations** are counted by hand, because the load clients can't show them: aiortc allocates on one URI only, while Chrome allocates once per URI. Start one real SPA session in Chrome with `chrome://webrtc-internals` open and count the relay candidates gathered (`icecandidate` events with `typ relay`, or the local candidates of type `relay` in the stats). The 128-channel pool assumes ≤ 3; if the count is higher, raise `KVS_CHANNEL_COUNT` before raising the cap toward 300.
 
 **Purge after every stage.** Load-test records would otherwise sit in the collaborators' study data. `purge` queries the `by_created` GSI for `netid = loadtest`, deletes those items and re-queries to confirm none remain; it runs from the laptop with `compass-test` credentials (`--table` if more than one `BridgeSessions` table exists). The cloud probe's `probe` items are left alone. To check by hand, run the GSI query under [Session records table](#session-records-table) with `":n":{"S":"loadtest"}`.
 
@@ -325,8 +335,7 @@ filter @message like /ClientLimitExceeded/
 |---|---|---|---|---|---|---|---|---|---|
 | Baseline (1) | 2026-12-03 | 1/1 (`game_over` success, 5 turns) | 0 | 0 | 4.93 / 6.23 / 6.34 s | 4.39 / 5.71 s | 0 | ~9.3k | 122 / 133 |
 | 25 | 2026-12-03 | 25/25 (20 success, 5 time limit) | 0 | 0 | 5.11 / 10.03 / 12.21 s | 4.23 / 5.48 s | 0 (0 `[retry]` lines) | ~237k | 164 / 173 |
-| 100 | | | | | | | | | |
-| 300 | | | | | | | | | |
+| 50 | | | | | | | | | |
 
 The baseline ran from a laptop: one session on `scenario_1`, connected in 6.7 s; the token figures are one game's worth (6 patient and 7 referee calls), so the caps wait for the 25 stage.
 
@@ -335,7 +344,7 @@ The 25 stage ran from a c7i.4xlarge (16 processes) with a 10 s ramp. Bars met: 0
 - **Token caps.** Completion tokens include reasoning: completion minus reasoning was ≥ 9 on every call, and reasoning p99 was 126 (patient) and 158 (referee). Completion p99 was 164 and 173, max 168 and 186, so both caps went to 1024 (from 4096 / 2048). At 300 sessions the busiest minute (×12: ~1440 calls, ~2.65M prompt tokens) then reserves ~4.1M tokens/min, ~6.2M with 1.5× headroom, against the 15M requested. A 2× p99 cap (330 / 350) would save only ~1M of reservation but leave ~1.9× room over the largest call.
 - **Bedrock.** The peak of ~237k tokens/min projects to ~4.3M at 300 sessions with 1.5× headroom, inside the 15M requested, so the request stands.
 - **Reply latency and TTS.** Reply p95 (10.0 s) sits ~4.5 s above text p95 (5.5 s). The gap is TTS, which is bimodal: 192 of 215 generations took ~0.3–1.2 s and 23 (11%) took a near-constant ~5–6.6 s, with no `[retry]` and no 429. The slow ones are not a plan limit: they occur with a single generation in flight, at any turn of a session, across all 25 containers. They also do not reproduce outside AWS: 140 direct calls from a laptop (same model, voice, request shape and a fresh connection per call, sequential and in bursts of 5–20) never exceeded 1 s, and first audio arrived after ~0.13 s. Since the calls over the plan limit in those bursts were refused with an immediate 429, a stalled call in the load test was not holding an Inworld slot either. That points at connection setup from AgentCore's network (each call opened a new HTTPS connection) rather than at Inworld. The provider now reuses one keep-alive connection per worker thread and logs each call's phases on a `[tts]` line (`headers`, `first_audio`, `total`), so the next stage shows whether the stall is gone and, if not, which phase it is in (query below).
-- **Connect time.** 10 sessions landed on a container AgentCore already had running and connected in 4–7 s (`/signal` 2–4 s). The other 15 each needed a new microVM and connected in 15–26 s (`/signal` 14.6–21.5 s). Lined up against the runtime logs, a new microVM spends **12–17 s inside AgentCore before the container prints its first line**; once up, the process starts and answers the offer in 1–2 s, as on a warm one. The wait is AgentCore provisioning, outside the code. The API Lambda's timeout is therefore 60 s (`API_LAMBDA` in `amplify/constants.ts`; it was 30 s), so a slower provisioning burst at 300 sessions does not turn into a failed `/signal`. The 100 and 300 stages report the `/signal` distribution (the Lambda's `REPORT` durations).
+- **Connect time.** 10 sessions landed on a container AgentCore already had running and connected in 4–7 s (`/signal` 2–4 s). The other 15 each needed a new microVM and connected in 15–26 s (`/signal` 14.6–21.5 s). Lined up against the runtime logs, a new microVM spends **12–17 s inside AgentCore before the container prints its first line**; once up, the process starts and answers the offer in 1–2 s, as on a warm one. The wait is AgentCore provisioning, outside the code. The API Lambda's timeout is therefore 60 s (`API_LAMBDA` in `amplify/constants.ts`; it was 30 s), so a slower provisioning burst at 300 sessions does not turn into a failed `/signal`. The 50 stage reports the `/signal` distribution (the Lambda's `REPORT` durations).
 
 **Chrome relay allocations per browser session: 3** (measured in Chromium on the SPA with `max-bundle`, Voice and Text mode, 2026-12-03: 1 UDP and 2 TLS relay candidates, all three kept once connected). Under the default `bundlePolicy: 'balanced'`, Chrome gathered separately for the audio and the data-channel m-line, each taking 1 UDP and 2 TLS allocations on the one `/start` server: 6 while connecting, 3 once the answer bundled them, above the ≤ 3 the 128-channel pool assumes. The SPA therefore sets `bundlePolicy: 'max-bundle'` (`web/src/voice/webrtc.service.ts`), so Chrome gathers once.
 

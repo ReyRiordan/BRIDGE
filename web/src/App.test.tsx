@@ -310,4 +310,19 @@ describe('a full session', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined()
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
+
+  it('tells the student the site is full and offers Retry', async () => {
+    vi.mocked(createSession).mockRejectedValueOnce(
+      Object.assign(new Error('at capacity'), { code: 'SITE_FULL' }),
+    )
+    render(<App />)
+    await pickScenario()
+    await beginSimulation()
+
+    expect(screen.getByRole('alert').textContent).toContain(
+      'BRIDGE is at capacity right now',
+    )
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined()
+    expect(startApi).not.toHaveBeenCalled()
+  })
 })

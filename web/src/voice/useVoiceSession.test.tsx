@@ -216,6 +216,20 @@ describe('begin', () => {
     expect(seen().status).toBe('idle')
     expect(seen().state.phase).toBe('intro')
   })
+
+  it('keeps SITE_FULL as its own code and never calls /start', async () => {
+    await mountAtIntro()
+    createApi.mockRejectedValue(
+      Object.assign(new Error('at capacity'), { code: 'SITE_FULL' }),
+    )
+    beginNow()
+    await act(async () => {})
+
+    expect(seen().error?.code).toBe('SITE_FULL')
+    expect(startApi).not.toHaveBeenCalled()
+    expect(seen().status).toBe('idle')
+    expect(seen().state.phase).toBe('intro')
+  })
 })
 
 describe('reconnect policy', () => {

@@ -185,7 +185,11 @@ export function useVoiceSession(
       }))
     } catch (err) {
       setError({
-        code: 'SESSION_CREATE_FAILED',
+        // SITE_FULL (the concurrency cap) keeps its own code and copy.
+        code:
+          (err as { code?: unknown } | null)?.code === 'SITE_FULL'
+            ? 'SITE_FULL'
+            : 'SESSION_CREATE_FAILED',
         message: err instanceof Error ? err.message : 'Could not start.',
       })
       setStatus('idle')
