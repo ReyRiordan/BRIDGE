@@ -1,110 +1,147 @@
 /**
- * The results API contract (`api/admin.py`), mirroring the session-record
- * schema in docs/backend/README.md. The list endpoint returns summaries (the
- * GSI projection); the detail endpoint returns the whole item. Both add
- * `display_status`, the server's on-read derivation of abandoned / never
- * connected sessions.
+ * The de-identified results API contract (`api/admin.py` + `api/aggregates.py`).
+ * Nothing here can identify a student: no NetID, transcript, session id or any
+ * one session's result. A performance section built from fewer than `k`
+ * sessions (students, for an attempt bucket) arrives as `{n, suppressed: true}`
+ * with no numbers at all.
  */
 
-export type SessionMode = 'voice' | 'text'
-
-export type StoredStatus =
-  'started' | 'active' | 'success' | 'fail' | 'abandoned'
-
-export type DisplayStatus = StoredStatus | 'never_connected'
-
-export type EndReason = 'goal' | 'max' | 'timeout' | 'end_action' | 'abandoned'
-
-export interface SessionSummary {
-  session_id: string
-  created_at: string
-  netid: string
-  scenario_id: string
-  scenario_title: string
-  mode: SessionMode
-  status: StoredStatus
-  display_status: DisplayStatus
-  end_reason: EndReason | null
-  start_escalation: number
-  escalation: number
-  /** Set on connect; absent while `started`. */
-  max_escalation?: number
-  time_limit_s: number
-  started_at?: string
-  duration_s?: number
-  helpful_count: number
-  escalating_count: number
-  updated_at: string
+export interface Suppressed {
+  n: number
+  suppressed: true
 }
 
-export interface RecordedAction {
+export interface Usage {
+  sessions: number
+  students: number
+  voice: number
+  text: number
+  in_progress: number
+  never_connected: number
+}
+
+export type OutcomeKey =
+  'goal' | 'end_action' | 'timeout' | 'max' | 'abandoned' | 'other'
+
+export interface Outcomes {
+  n: number
+  suppressed: false
+  completed: number
+  counts: Record<OutcomeKey, number>
+  success_rate: number | null
+  median_duration_s: number | null
+  mean_start_escalation: number | null
+  mean_final_escalation: number | null
+  mean_helpful: number | null
+  mean_escalating: number | null
+}
+
+export type Tone = 'helpful' | 'neutral' | 'escalating'
+
+export interface ActionRow {
   type: string
-  /** The effective delta the referee applied (0 for a repeat). */
+  desc: string
   point_change: number
-  repeat: boolean
+  tone: Tone
+  detections: number
+  sessions_using: number
+  share: number | null
 }
 
-export interface StudentTurn {
-  role: 'student'
-  /** Seconds since game start (the on-screen clock). */
-  t: number
-  at: string
-  content: string
-  source?: SessionMode
-  actions: RecordedAction[]
-  escalation_after?: number
+export interface Actions {
+  n: number
+  suppressed: false
+  items: ActionRow[]
 }
 
-export interface PatientTurn {
-  role: 'patient'
-  t: number
-  at: string
-  content: string
+export type AttemptBucket = '1' | '2' | '3+'
+
+export interface Attempt {
+  attempt: AttemptBucket
+  n: number
+  suppressed: false
+  students: number
+  success_rate: number | null
+  mean_final_escalation: number | null
 }
 
-export type TurnRecord = StudentTurn | PatientTurn
+export type AttemptCell = Attempt | (Suppressed & { attempt: AttemptBucket })
 
-export interface TimelinePoint {
-  t: number
-  escalation: number
-  cause: 'start' | 'turn' | 'inactivity'
+export interface Block {
+  usage: Usage
+  outcomes: Outcomes | Suppressed
+  progression: AttemptCell[]
 }
 
-export interface SessionRecord extends SessionSummary {
-  kind?: string
-  user_agent?: string
-  reason: string | null
-  goal?: number
-  ended_at?: string
-  turns: TurnRecord[]
-  timeline: TimelinePoint[]
+export interface ScenarioStats extends Block {
+  scenario_id: string
+  title: string
+  max_escalation: number | null
+  actions: Actions | Suppressed
+}
+
+export interface Stats {
+  generated_at: string
+  k: number
+  overall: Block
+  scenarios: ScenarioStats[]
+}
+
+export interface FeedItem {
+  scenario_title: string
+  ended_at: string
+}
+
+export interface FeedPage {
+  items: FeedItem[]
+  next_before: string | null
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-/** Shallow, like the scenario guards: enough to fail loudly on a wrong shape. */
-export function isSessionSummary(value: unknown): value is SessionSummary {
+function isBlock(value: unknown): value is Block {
   return (
     isObject(value) &&
-    typeof value.session_id === 'string' &&
-    typeof value.created_at === 'string' &&
-    typeof value.netid === 'string' &&
-    typeof value.display_status === 'string'
+    isObject(value.usage) &&
+    isObject(value.outcomes) &&
+    Array.isArray(value.progression)
   )
 }
 
-export function isSessionSummaryList(
-  value: unknown,
-): value is SessionSummary[] {
-  return Array.isArray(value) && value.every(isSessionSummary)
-}
-
-export function isSessionRecord(value: unknown): value is SessionRecord {
+export function isStats(value: unknown): value is Stats {
   return (
-    isSessionSummary(value) &&
-    Array.isArray((value as unknown as Record<string, unknown>).turns) &&
-    Array.isArray((value as unknown as Record<string, unknown>).timeline)
+    isObject(value) &&
+    typeof value.generated_at === 'string' &&
+    typeof value.k === 'number' &&
+    isBlock(value.overall) &&
+    Array.isArray(value.scenarios) &&
+    value.scenarios.every(
+      (s) =>
+        isBlock(s) &&
+        typeof (s as unknown as Record<string, unknown>).title === 'string' &&
+        isObject((s as unknown as Record<string, unknown>).actions),
+    )
   )
+}
+
+export function isFeedPage(value: unknown): value is FeedPage {
+  return (
+    isObject(value) &&
+    Array.isArray(value.items) &&
+    value.items.every(
+      (i) =>
+        isObject(i) &&
+        typeof i.scenario_title === 'string' &&
+        typeof i.ended_at === 'string',
+    ) &&
+    (value.next_before === null || typeof value.next_before === 'string')
+  )
+}
+
+export function isSuppressed(value: {
+  suppressed: boolean
+}): value is Suppressed {
+  return value.suppressed
 }

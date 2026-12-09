@@ -292,10 +292,12 @@ export const VOICE_IMAGE_EXCLUDE = ['api/'];
 export const SESSIONS_INDEX = 'by_created';
 
 /**
- * The GSI's INCLUDE projection: the summary attributes the results list shows,
- * never `turns` or `timeline`. Listing a thousand sessions then reads a few
- * hundred KB instead of tens of MB. `session_id`, `kind` and `created_at` are
- * key attributes and are always projected.
+ * The GSI's INCLUDE projection: summary attributes, never `turns` or
+ * `timeline`. Today only the concurrency cap reads the index (it needs
+ * `status`); the results page scans whole items instead. Kept as-is because
+ * changing a GSI's projection replaces the index on a live table.
+ * `session_id`, `kind` and `created_at` are key attributes and are always
+ * projected.
  */
 export const SESSION_SUMMARY_ATTRIBUTES = [
   'netid',

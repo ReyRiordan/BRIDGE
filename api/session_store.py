@@ -1,6 +1,6 @@
 """
 Session-record storage for the control plane: the API creates each item and
-(later) reads it back for the results page. The runtime only updates it — see
+reads them all back to aggregate the results page. The runtime only updates it — see
 ``runtime/bridge/store.py``, whose selection rules this mirrors:
 
 - ``BRIDGE_LOCAL`` -> one JSON file per session under ``SESSIONS_LOCAL_DIR``
@@ -17,7 +17,7 @@ import os
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Protocol
 
 from voice_kit.config import settings
 
@@ -36,8 +36,7 @@ LIVE_STATUSES = ("started", "active")
 
 class SessionStore(Protocol):
     def put(self, item: dict) -> None: ...
-    def get(self, session_id: str) -> Optional[dict]: ...
-    def list_summaries(self) -> list[dict]: ...
+    def scan_all(self) -> list[dict]: ...
     def count_active(self, since_iso: str) -> int: ...
 
 
@@ -82,24 +81,15 @@ class DynamoSessionStore:
     def put(self, item: dict) -> None:
         self._table.put_item(Item=to_dynamo(item))
 
-    def get(self, session_id: str) -> Optional[dict]:
-        item = self._table.get_item(Key={"session_id": session_id}).get("Item")
-        return from_dynamo(item) if item is not None else None
-
-    def list_summaries(self) -> list[dict]:
-        from boto3.dynamodb.conditions import Key
-
-        kwargs = {
-            "IndexName": SESSIONS_INDEX,
-            "KeyConditionExpression": Key("kind").eq("session"),
-            "ScanIndexForward": False,
-        }
+    def scan_all(self) -> list[dict]:
+        """Every whole item (the aggregates need ``turns``), newest first."""
+        kwargs: dict = {}
         items: list[dict] = []
         while True:
-            page = self._table.query(**kwargs)
+            page = self._table.scan(**kwargs)
             items.extend(from_dynamo(i) for i in page.get("Items", []))
             if "LastEvaluatedKey" not in page:
-                return items
+                return _newest_first(items)
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     def count_active(self, since_iso: str) -> int:
@@ -137,13 +127,7 @@ class FileSessionStore:
             json.dumps(item, indent=2), encoding="utf-8"
         )
 
-    def get(self, session_id: str) -> Optional[dict]:
-        path = self._path(session_id)
-        if not path.is_file():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def list_summaries(self) -> list[dict]:
+    def scan_all(self) -> list[dict]:
         if not self._root.is_dir():
             return []
         return _newest_first(
@@ -154,7 +138,7 @@ class FileSessionStore:
         )
 
     def count_active(self, since_iso: str) -> int:
-        return _count_live(self.list_summaries(), since_iso)
+        return _count_live(self.scan_all(), since_iso)
 
 
 class MemorySessionStore:
@@ -164,10 +148,7 @@ class MemorySessionStore:
     def put(self, item: dict) -> None:
         self.items[item["session_id"]] = item
 
-    def get(self, session_id: str) -> Optional[dict]:
-        return self.items.get(session_id)
-
-    def list_summaries(self) -> list[dict]:
+    def scan_all(self) -> list[dict]:
         return _newest_first(list(self.items.values()))
 
     def count_active(self, since_iso: str) -> int:

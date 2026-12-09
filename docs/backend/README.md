@@ -6,7 +6,7 @@ Everything server-side in the BRIDGE rewrite: the control-plane Lambda, the voic
 
 | Tree | What it is | Runs on |
 |---|---|---|
-| `api/` | Thin FastAPI control plane: `GET /scenarios` (picker list) + `GET /scenario/{id}` (the whitelisted config; 404 on an unknown id) + `POST /sessions` (creates the session record and issues the session id, or 503 `SITE_FULL` over the concurrency cap; see [Session records](#session-records)) + the password-gated, read-only `/admin/*` results API (`POST /admin/login`, `GET /admin/sessions`, `GET /admin/sessions/{id}`; see [Results API](#results-api)) + the voice signaling router. Every scenario loads at import, so a broken bundle fails the cold start. Deliberately **pipecat-free**. Ships as a container image (`api/Dockerfile.api`) served by uvicorn under the Lambda Web Adapter; the Mangum `handler` is a zip fallback. | Lambda (container image, LWA) |
+| `api/` | Thin FastAPI control plane: `GET /scenarios` (picker list) + `GET /scenario/{id}` (the whitelisted config; 404 on an unknown id) + `POST /sessions` (creates the session record and issues the session id, or 503 `SITE_FULL` over the concurrency cap; see [Session records](#session-records)) + the password-gated, de-identified `/admin/*` results API (`POST /admin/login`, `GET /admin/stats`, `GET /admin/feed`; see [Results API](#results-api)) + the voice signaling router. Every scenario loads at import, so a broken bundle fails the cold start. Deliberately **pipecat-free**. Ships as a container image (`api/Dockerfile.api`) served by uvicorn under the Lambda Web Adapter; the Mangum `handler` is a zip fallback. | Lambda (container image, LWA) |
 | `runtime/voice_kit/` | Vendored voice pipeline kit — control plane (router, config, KVS, errors) + pipeline (pipecat, providers, processors). | Lambda (control-plane half) + container (pipeline half) |
 | `runtime/bridge/` | BRIDGE's own runtime code: the game engine and the wire contract. Container-only. | AgentCore container |
 | `amplify/` | Amplify Gen 2 / CDK infra: `backend.ts` (API Lambda + Function URL + voice runtime), `constants.ts` (deploy-time config), `voice-runtime.ts` (the vendored kit module). | Deploy time |
@@ -145,22 +145,38 @@ The NetID stays in the control plane. The runtime only knows the session id, so 
 
 **Abandonment is derived on read.** A closed tab fires neither `/end` nor the reaper, so the runtime often never gets to write `abandoned`. Readers must therefore treat an `active` item older than `started_at + time_limit_s + 300 s` as abandoned, and a `started` item older than `created_at + 1 h` as never connected. Because the runtime only writes on events, that derivation is deterministic.
 
-**Stores.** Both sides pick a backend the same way: under `BRIDGE_LOCAL`, a JSON file per session under `SESSIONS_LOCAL_DIR` (default `<repo>/.local-data/sessions`, gitignored; see `local-dev.md`); with `SESSIONS_TABLE` set, DynamoDB; with neither, a no-op (runtime) or in-memory dict (API) for unit tests. `api/session_store.py` also carries `get` and `list_summaries` (all pages of the GSI, newest first), which the results API reads. Table, retention and manual deletion: `deployment.md`.
+**Stores.** Both sides pick a backend the same way: under `BRIDGE_LOCAL`, a JSON file per session under `SESSIONS_LOCAL_DIR` (default `<repo>/.local-data/sessions`, gitignored; see `local-dev.md`); with `SESSIONS_TABLE` set, DynamoDB; with neither, a no-op (runtime) or in-memory dict (API) for unit tests. `api/session_store.py` also carries `scan_all` (every whole item, all pages, newest first), which the results API aggregates. Table, retention and manual deletion: `deployment.md`.
 
 ## Results API
 
-`api/admin.py` serves the collaborators' results page (`../frontend/results.md`). It is read-only: there is no delete or hide, so removals stay manual (`deployment.md`).
+`api/admin.py` serves the researchers' results page (`../frontend/results.md`). The researchers are blinded for IRB purposes, so the API is **de-identified by construction**: no endpoint returns a NetID, transcript text, user agent, session id or any one session's result. Records are stored unchanged (above). The study owner reads identified data straight from DynamoDB with AWS credentials (`deployment.md`), never through this API. It is read-only: there is no delete or hide, so removals stay manual.
 
 **Auth.** One shared password, `BRIDGE_ADMIN_PASSWORD`, resolved from SSM at cold start by the kit's `SECRETS_FROM_SSM` mechanism (`admin.py` imports `voice_kit.config` itself, so resolution never depends on import order). `POST /admin/login {password}` compares with `hmac.compare_digest` and returns `{token, expires_at}`, a 12-hour token: `b64url(json {"exp": unix}) + "." + b64url(HMAC-SHA256(key, payload))` with `key = sha256(b"bridge-admin-v1:" + password)`. There is no second secret, and a new password invalidates every old token. A wrong password answers 401 after a 1 s sleep (a damper; the long random password is the defence). An unset password answers 503 `admin not configured`, except under `BRIDGE_LOCAL`, where `local` is accepted.
 
-**Data.** Both endpoints need `Authorization: Bearer <token>` (401 otherwise, with `WWW-Authenticate: Bearer`):
+**Data.** Both endpoints need `Authorization: Bearer <token>` (401 otherwise, with `WWW-Authenticate: Bearer`). Both read `store().scan_all()` through a 60 s per-process cache. The maths is pure, in `api/aggregates.py`.
 
 | Endpoint | Returns |
 |---|---|
-| `GET /admin/sessions` | `{"sessions": [summary…]}`, newest first. Each summary is the GSI projection (`session_id`, `kind`, `created_at` + `SESSION_SUMMARY_ATTRIBUTES`; the file and memory stores are projected to the same set, and `test_admin.py` pins it to `amplify/constants.ts`) |
-| `GET /admin/sessions/{session_id}` | The whole item, or 404 |
+| `GET /admin/stats` | `{generated_at, k, overall: Block, scenarios: [{scenario_id, title, max_escalation, ...Block, actions}]}`. All-time, with no date filter. Scenarios come in config order, then any retired id that still has records |
+| `GET /admin/feed?limit=50&before=<iso>` | `{items: [{scenario_title, ended_at}], next_before}`: games that reached an ending (`success`/`fail`), newest `ended_at` first. `limit` is 1–100 (422 outside). `before` pages back |
 
-Numbers leave as JSON numbers (`Decimal` is converted at the boundary). Both add **`display_status`**: `abandoned` for an `active` item once now is past `started_at + time_limit_s + 300 s` (falling back to `created_at` with no `started_at`), `never_connected` for a `started` item over an hour past `created_at`, otherwise the stored `status`.
+A **Block** has three parts:
+
+- **`usage`** is never suppressed. `sessions` counts connected sessions (excluding `started` and `never_connected`). `students` is the number of distinct NetIDs among them; the NetIDs themselves never leave the function. It also has `voice`/`text`, `in_progress` and `never_connected`.
+- **`outcomes`** covers finished sessions (`success`, `fail`, abandoned). It gives `counts` by `goal`/`end_action`/`timeout`/`max`/`abandoned`/`other` (other is a `fail` with no known reason), `success_rate` over completed games, median `duration_s`, mean start/final escalation, and mean helpful/escalating counts.
+- **`progression`** gives the attempt number per (student, scenario), counted over connected sessions in `created_at` order and bucketed `1`/`2`/`3+`. Each bucket has the success rate and mean final escalation of its completed games.
+
+**`actions`** (per scenario only) lists each configured action's `detections`, `sessions_using`, `share` of finished sessions, `point_change` and `tone`.
+
+**Small-cell suppression** uses `k = K_MIN = 5`. An `outcomes` or `actions` section built from fewer than 5 finished sessions, or a progression bucket with fewer than 5 distinct students, is sent as `{n, suppressed: true}` (with `attempt` for a bucket) and nothing else. The rest of the API is designed around these rules:
+
+- Counts are not suppressed, because the feed already reveals them.
+- There is no date filter, because comparing two overlapping ranges would isolate a session.
+- Feed items carry no session id, which would be a stable handle.
+
+**Status** is derived on read (`display_status`): `abandoned` for an `active` item once now is past `started_at + time_limit_s + 300 s` (falling back to `created_at` with no `started_at`), `never_connected` for a `started` item over an hour past `created_at`, otherwise the stored `status`.
+
+**Residual risk.** Stats are live, so someone watching the page could match a new feed line to the change it makes in a scenario's numbers, and so learn that one game's outcome. Closing that gap would mean daily or weekly snapshots. It is accepted and documented rather than engineered away, since it takes a deliberate effort that breaks the blinding protocol.
 
 ## Adding a scenario
 

@@ -1,10 +1,5 @@
 import { getApiBaseUrl } from '../config'
-import {
-  isSessionRecord,
-  isSessionSummaryList,
-  type SessionRecord,
-  type SessionSummary,
-} from './types'
+import { isFeedPage, isStats, type FeedPage, type Stats } from './types'
 
 /**
  * The results API client. The server checks the password and every token
@@ -70,28 +65,28 @@ async function getJson(token: string, path: string): Promise<unknown> {
     headers: { Authorization: `Bearer ${token}` },
   })
   if (res.status === 401) throw new Unauthorized()
-  if (res.status === 404) throw new Error('No such session.')
   if (!res.ok) throw new Error(`Request failed (HTTP ${res.status})`)
   return res.json()
 }
 
-export async function listSessions(token: string): Promise<SessionSummary[]> {
-  const body = (await getJson(token, '/admin/sessions')) as {
-    sessions?: unknown
-  } | null
-  if (!isSessionSummaryList(body?.sessions)) {
-    throw new Error('Session list did not match the expected shape')
+/** The aggregate statistics: all-time, overall and per scenario. */
+export async function getStats(token: string): Promise<Stats> {
+  const body = await getJson(token, '/admin/stats')
+  if (!isStats(body)) {
+    throw new Error('Statistics did not match the expected shape')
   }
-  return body.sessions
+  return body
 }
 
-export async function getSession(
+/** One page of completed games, newest first; `before` pages back. */
+export async function getFeed(
   token: string,
-  id: string,
-): Promise<SessionRecord> {
-  const body = await getJson(token, `/admin/sessions/${encodeURIComponent(id)}`)
-  if (!isSessionRecord(body)) {
-    throw new Error('Session record did not match the expected shape')
+  before?: string | null,
+): Promise<FeedPage> {
+  const query = before ? `?before=${encodeURIComponent(before)}` : ''
+  const body = await getJson(token, `/admin/feed${query}`)
+  if (!isFeedPage(body)) {
+    throw new Error('The completion feed did not match the expected shape')
   }
   return body
 }

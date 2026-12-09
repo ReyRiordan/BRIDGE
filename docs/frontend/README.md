@@ -14,7 +14,7 @@
 | `src/types/` | The hand-written `GET /scenarios` + `GET /scenario/{id}` contract |
 | `src/identity.ts` | The student's NetID + mode: `normalizeNetId`, and the try/catch-wrapped `localStorage` load/save/clear |
 | `src/api/` | `fetchScenarios()` / `fetchScenario(id)`, `createSession()` (`POST /sessions`), plus `transport.ts` — the fetch adapter the voice-kit calls run through, and the one place the API base URL is applied |
-| `src/results/` | The collaborators' results page at `#/results`: login gate, session list (filters, sort, per-student history, CSV) and session detail (agitation chart, checklist, transcript, JSON). See `results.md` |
+| `src/results/` | The researchers' de-identified results page at `#/results`: login gate, all-time aggregate dashboard (outcomes, escalation, action use, attempt progression, small groups suppressed) and a completed-games feed. See `results.md` |
 | `src/index.css` | `@import 'tailwindcss'` plus the `@theme` block that IS the design system — Tailwind v4 has no config file; the `@tailwindcss/vite` plugin in `vite.config.ts` is the whole setup |
 | `src/config.ts` | Runtime config: `BRIDGE_LOCAL` (from `VITE_BRIDGE_LOCAL`), `RELAY_ONLY`, and `resolveApiBaseUrl()` / `getApiBaseUrl()` (runtime `custom.apiUrl` lookup) |
 | `src/vite-env.d.ts` | Vite client types + the `ImportMetaEnv` declaration for `VITE_BRIDGE_LOCAL` |
@@ -31,7 +31,7 @@
 | `app-shell.md` | The phase machine, Start-screen sign-in and identity, the Text-mode game screen, the reducer contract, the scenario-derived and no-wall-clock rules, scene-layer compositing, and the `dispatch` seam the voice client feeds |
 | `voice-client.md` | `src/voice/`: the startup bootstrap, connect/reconnect/end flow, the `relayOnly` seam, Text mode's receive-only connection and typed sends, and the data-channel → reducer path |
 | `voice-integration.md` | How the two join: the session lifecycle (`useVoiceSession`), the two-ids model, the bounded reconnect policy, the end settle, and the connection-lost state |
-| `results.md` | The results page: hash routes, the token handling, the list (filters, CSV columns, student history) and the detail view (chart encoding, checklist states, transcript annotations) |
+| `results.md` | The results page: why it is de-identified, the token handling, the dashboard cards and suppression display, chart colours, and the completion feed |
 | `../backend/local-dev.md` | Running the SPA against a local backend (`web/.env.local`, the proxy, what relay-only means locally) |
 | `../backend/README.md` | The server side of the contract (event envelope, control-plane endpoints) |
 

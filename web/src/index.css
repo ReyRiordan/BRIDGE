@@ -40,6 +40,19 @@
   --color-student: #075985;
   --color-patient: #1e293b;
 
+  /* Results-page charts (dark steps; the four hues pass the CVD and
+     normal-vision checks as an adjacent set, in this order). Abandoned and
+     other are recessive grays: non-results, always labelled. */
+  --color-viz-goal: #0aac23;
+  --color-viz-end: #338ced;
+  --color-viz-timeout: #d28e05;
+  --color-viz-max: #e24d8b;
+  --color-viz-gone: #475569;
+  --color-viz-other: #64748b;
+  --color-viz-helpful: #00a888;
+  --color-viz-escalating: #e76624;
+  --color-viz-neutral: #64748b;
+
   --radius-card: 0.875rem;
 
   /* The scene art is a matched 1196×880 set; pinning the stage aspect is what

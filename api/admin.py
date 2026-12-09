@@ -1,9 +1,13 @@
 """
-The results API: a password-gated, read-only view of every session record.
+The results API: a password-gated, de-identified view of the session records.
 
 ``POST /admin/login {password}`` trades the one shared password for a 12-hour
-bearer token; ``GET /admin/sessions`` (the summaries, newest first) and
-``GET /admin/sessions/{session_id}`` (one whole item) require it.
+bearer token; ``GET /admin/stats`` (aggregate statistics with small-cell
+suppression) and ``GET /admin/feed`` (completed games: scenario and end time)
+require it. The people holding the password are blinded researchers, so no
+endpoint returns a NetID, transcript text, user agent, session id or any one
+session's result; see ``api/aggregates.py``. Identified records are reached only
+through DynamoDB with AWS credentials.
 
 **The password.** ``BRIDGE_ADMIN_PASSWORD``, resolved from SSM at cold start by
 the kit's ``SECRETS_FROM_SSM`` mechanism. ``voice_kit.config`` is imported here
@@ -29,18 +33,17 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 # Imported for its side effect too: ``_export_ssm_secrets`` runs on first import
 # and puts BRIDGE_ADMIN_PASSWORD into os.environ on a deployed Lambda.
 from voice_kit.config import settings
 
-from api import sessions
-from api.session_store import from_dynamo
+from api import aggregates, scenario, sessions
 
 logger = logging.getLogger(__name__)
 
@@ -50,35 +53,9 @@ TOKEN_LIFETIME_S = 12 * 60 * 60
 WRONG_PASSWORD_DELAY_S = 1.0
 _KEY_CONTEXT = b"bridge-admin-v1:"
 
-# Abandonment is derived on read (docs/backend/README.md, Session records).
-ABANDON_GRACE = timedelta(seconds=300)
-NEVER_CONNECTED_AFTER = timedelta(hours=1)
-DEFAULT_TIME_LIMIT_S = 300
-
-# The GSI projection: its key attributes plus SESSION_SUMMARY_ATTRIBUTES in
-# amplify/constants.ts (a test keeps the two in step). The file and memory
-# stores return whole items, so the list endpoint projects to this set and every
-# backend answers the same shape.
-SUMMARY_FIELDS = (
-    "session_id",
-    "kind",
-    "created_at",
-    "netid",
-    "scenario_id",
-    "scenario_title",
-    "mode",
-    "status",
-    "end_reason",
-    "start_escalation",
-    "escalation",
-    "max_escalation",
-    "time_limit_s",
-    "started_at",
-    "duration_s",
-    "helpful_count",
-    "escalating_count",
-    "updated_at",
-)
+# One table scan serves every request for this long (aggregates.py reads whole
+# items, so a refresh should not rescan the table each time).
+SCAN_CACHE_S = 60.0
 
 router = APIRouter(prefix="/admin")
 
@@ -150,40 +127,6 @@ def require_admin(authorization: str = Header(None)) -> None:
         )
 
 
-def _parse(iso: object) -> Optional[datetime]:
-    if not isinstance(iso, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(iso)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
-def display_status(item: dict, now: datetime) -> str:
-    """
-    The status a reader shows. The runtime only writes on events, and a closed
-    tab fires none, so an ``active`` item past its time limit plus 5 minutes is
-    shown as ``abandoned`` and a ``started`` item over an hour old as
-    ``never_connected``. Everything else is the stored status.
-    """
-    status = item.get("status", "started")
-    if status == "active":
-        started = _parse(item.get("started_at")) or _parse(item.get("created_at"))
-        limit = timedelta(seconds=item.get("time_limit_s") or DEFAULT_TIME_LIMIT_S)
-        if started is not None and now > started + limit + ABANDON_GRACE:
-            return "abandoned"
-    elif status == "started":
-        created = _parse(item.get("created_at"))
-        if created is not None and now > created + NEVER_CONNECTED_AFTER:
-            return "never_connected"
-    return status
-
-
-def _with_display_status(item: dict, now: datetime) -> dict:
-    return {**item, "display_status": display_status(item, now)}
-
-
 class LoginRequest(BaseModel):
     password: str
 
@@ -205,23 +148,31 @@ async def login(body: LoginRequest) -> dict:
     return {"token": token, "expires_at": expires_at}
 
 
-@router.get("/sessions", dependencies=[Depends(require_admin)])
-def list_sessions() -> dict:
-    now = datetime.now(timezone.utc)
-    summaries = [
-        {k: v for k, v in from_dynamo(item).items() if k in SUMMARY_FIELDS}
-        for item in sessions.store().list_summaries()
-    ]
-    summaries.sort(key=lambda s: s.get("created_at", ""), reverse=True)
-    return {"sessions": [_with_display_status(s, now) for s in summaries]}
+_scan_cache: dict = {"at": 0.0, "store": None, "items": []}
 
 
-@router.get("/sessions/{session_id}", dependencies=[Depends(require_admin)])
-def get_session(session_id: str) -> dict:
-    try:
-        item = sessions.store().get(session_id)
-    except ValueError:  # the file store refuses an unsafe id
-        item = None
-    if item is None:
-        raise HTTPException(status_code=404, detail="No such session.")
-    return _with_display_status(from_dynamo(item), datetime.now(timezone.utc))
+def _items() -> list[dict]:
+    """Every whole item, through a short per-process cache."""
+    store = sessions.store()
+    now = time.monotonic()
+    cache = _scan_cache
+    if cache["store"] is not store or now - cache["at"] > SCAN_CACHE_S:
+        cache.update(at=now, store=store, items=store.scan_all())
+    return cache["items"]
+
+
+@router.get("/stats", dependencies=[Depends(require_admin)])
+def stats() -> dict:
+    return aggregates.compute_stats(
+        _items(), scenario._scenarios, datetime.now(timezone.utc)
+    )
+
+
+@router.get("/feed", dependencies=[Depends(require_admin)])
+def completion_feed(
+    limit: int = Query(
+        aggregates.FEED_DEFAULT_LIMIT, ge=1, le=aggregates.FEED_MAX_LIMIT
+    ),
+    before: Optional[str] = None,
+) -> dict:
+    return aggregates.feed(_items(), datetime.now(timezone.utc), limit, before)
